@@ -143,6 +143,16 @@ export type ViroScanWaveConfig = {
   accentColor?: [number, number, number];
   /** Accent tint intensity (0-1). 0 = off. Default: 0.0 */
   accentIntensity?: number;
+
+  // ── fork >= 2.61.75: the wave as a pulse of light ──────────────────────
+  /** Energy lost per metre of travel, 1/(1+k·d). 0 = the far wall lights as
+      hard as the near table. Default: 0.22 */
+  distanceFalloff?: number;
+  /** How much surfaces facing the phone glow more than grazing ones (0-1),
+      from a depth-derived normal. 0 = tint every pixel equally. Default: 0.65 */
+  litStrength?: number;
+  /** A second, dimmer band trailing the first (0-1). 0 = off. Default: 0.35 */
+  echoIntensity?: number;
 };
 
 /** Pre-built scan wave configurations. */
