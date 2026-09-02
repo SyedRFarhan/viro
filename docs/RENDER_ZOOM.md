@@ -13,6 +13,13 @@ ViroReact provides two zoom mechanisms:
 
 **Render zoom** modifies the actual rendering pipeline, making the zoom effect visible in all output including screenshots, video recordings, and high-resolution photos.
 
+> **High-resolution photos (fork ≥ 2.61.74).** `takeHighResolutionPhoto` reads the
+> raw sensor frame, not the rendered framebuffer, so it never inherited the render
+> zoom — a 2x-zoomed still saved at 1x while a recording of the same moment was
+> zoomed. Since 2.61.74 it applies the same 1/zoom center crop the renderer uses on
+> the camera background. The still's pixel count shrinks with the zoom (2x keeps a
+> quarter of the pixels); that is the framing the user chose.
+
 ## How It Works
 
 ### 1. Projection Matrix Scaling
