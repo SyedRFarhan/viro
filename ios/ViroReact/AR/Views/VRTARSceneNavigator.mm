@@ -1437,6 +1437,7 @@ static NSString *rvMatrixToCsv(const VROMatrix4f &m) {
 
 - (void)startRecording:(NSString *)outputDir
             recordVideo:(BOOL)recordVideo
+videoFollowsOrientation:(BOOL)videoFollowsOrientation
       completionHandler:(RecordingStartCompletionHandler)completionHandler {
     if (!_vroView) {
         if (completionHandler) {
@@ -1457,6 +1458,7 @@ static NSString *rvMatrixToCsv(const VROMatrix4f &m) {
     VROARRecordingConfig config;
     config.outputDir = std::string([outputDir UTF8String]);
     config.recordVideo = recordVideo;
+    config.videoFollowsOrientation = videoFollowsOrientation;
 
     arSession->startRecording(config,
         [completionHandler] {
@@ -3150,6 +3152,11 @@ static VROMatrix4f rvParseMatrixCsv(NSString *csv) {
     _frameCaptureService.targetHeight = config[@"height"] ? [config[@"height"] intValue] : 480;
     _frameCaptureService.targetFPS = config[@"fps"] ? [config[@"fps"] floatValue] : 5.0f;
     _frameCaptureService.jpegQuality = config[@"quality"] ? [config[@"quality"] floatValue] : 0.7f;
+    // 'interface': frames upright to the scene in any orientation (2.61.77).
+    // Anything else, or absent: the legacy always-portrait turn.
+    _frameCaptureService.followsInterfaceOrientation =
+        [config[@"orientation"] isKindOfClass:[NSString class]] &&
+        [config[@"orientation"] isEqualToString:@"interface"];
     _frameCaptureService.includeImageDataInEvent =
         config[@"includeImageData"] ? [config[@"includeImageData"] boolValue] : YES;
     _frameCaptureService.verboseLogging = config[@"verbose"] ? [config[@"verbose"] boolValue] : NO;

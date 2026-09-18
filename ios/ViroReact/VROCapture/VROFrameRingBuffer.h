@@ -77,9 +77,23 @@ NS_ASSUME_NONNULL_BEGIN
 
 #pragma mark - Portrait Orientation
 
-/// Whether the JPEG was rotated 90° CCW for portrait display
-/// When true, JS receives portrait coordinates that must be mapped back to landscape
+/// Whether the JPEG was rotated 90° for portrait display (rotationDegrees == 90).
+/// Kept for consumers that predate rotationDegrees.
 @property (nonatomic, assign) BOOL rotatedToPortrait;
+
+/// Clockwise rotation, in degrees, that turned the landscape sensor crop into
+/// the JPEG: 90 portrait, 0 landscape with the home edge on the right (the
+/// sensor's own orientation), 180 landscape with it on the left, 270 upside
+/// down. Intrinsics and jpegToARTransform stay in the PRE-rotation landscape
+/// space; this is the one number needed to map JPEG coordinates back to it.
+@property (nonatomic, assign) int rotationDegrees;
+
+/// The pre-rotation (landscape) size of the JPEG: jpegSize, transposed when
+/// the rotation is 90 or 270.
+- (CGSize)landscapeJpegSize;
+
+/// Maps a normalized point in the JPEG back to the pre-rotation landscape crop.
+- (void)landscapeU:(float *)outU v:(float *)outV fromJpegU:(float)u v:(float)v;
 
 #pragma mark - JPEG Data
 

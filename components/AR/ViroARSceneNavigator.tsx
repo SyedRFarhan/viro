@@ -1087,7 +1087,15 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
    */
   _startRecording = async (
     outputDir: string,
-    options: { recordVideo?: boolean } = {}
+    options: {
+      recordVideo?: boolean;
+      /**
+       * video.mp4's container rotation follows the interface orientation the
+       * take started in (fork >= 2.61.77). Default false: the portrait 90.
+       * session.jsonl's header reports it as `video_rotation`.
+       */
+      videoFollowsOrientation?: boolean;
+    } = {}
   ) => {
     return await ViroARSceneNavigatorModule.startRecording(
       findNodeHandle(this),

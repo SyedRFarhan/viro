@@ -110,17 +110,11 @@ static const float kMonoGateToleranceFactor = 2.0f;
         result.ok = NO;
         result.gated = 0;
 
-        // If frame was rotated for portrait display, map coordinates back to landscape
-        // Portrait UV → Landscape UV: u' = v, v' = 1 - u
-        // This reverses the 90° CCW rotation applied to the image
+        // Map the point from the JPEG JS saw back to the pre-rotation landscape
+        // crop, where the intrinsics live. The entry knows its own rotation
+        // (portrait: u' = v, v' = 1 - u, as before; landscape: identity or 180°).
         float jpegU, jpegV;
-        if (entry.rotatedToPortrait) {
-            jpegU = inputV;           // Portrait Y → Landscape X
-            jpegV = 1.0f - inputU;    // Portrait X → inverted Landscape Y
-        } else {
-            jpegU = inputU;
-            jpegV = inputV;
-        }
+        [entry landscapeU:&jpegU v:&jpegV fromJpegU:inputU v:inputV];
 
         // The ray through this pixel at capture pose. Computed up front and
         // attached to EVERY result (REP-952): a point no rung can answer
@@ -568,14 +562,9 @@ static const float kMonoCropMinSideUV = 0.25f;
     float cyJ = entry.intrinsicsJPEG.columns[2][1];
     if (fx <= 0.0f || fy <= 0.0f || depth <= 0.0f) return NO;
 
-    float landscapeWidth, landscapeHeight;
-    if (entry.rotatedToPortrait) {
-        landscapeWidth = entry.jpegSize.height;
-        landscapeHeight = entry.jpegSize.width;
-    } else {
-        landscapeWidth = entry.jpegSize.width;
-        landscapeHeight = entry.jpegSize.height;
-    }
+    CGSize landscapeSize = [entry landscapeJpegSize];
+    float landscapeWidth = landscapeSize.width;
+    float landscapeHeight = landscapeSize.height;
     float px = jpegU * landscapeWidth;
     float py = jpegV * landscapeHeight;
 
@@ -613,14 +602,9 @@ static const float kMonoCropMinSideUV = 0.25f;
     // Get landscape JPEG dimensions for pixel calculation
     // jpegU/jpegV are already in landscape space (transformed from portrait if needed)
     // jpegSize stores portrait dimensions, so we swap if rotated
-    float landscapeWidth, landscapeHeight;
-    if (entry.rotatedToPortrait) {
-        landscapeWidth = entry.jpegSize.height;   // Portrait height = landscape width
-        landscapeHeight = entry.jpegSize.width;   // Portrait width = landscape height
-    } else {
-        landscapeWidth = entry.jpegSize.width;
-        landscapeHeight = entry.jpegSize.height;
-    }
+    CGSize landscapeSize = [entry landscapeJpegSize];
+    float landscapeWidth = landscapeSize.width;
+    float landscapeHeight = landscapeSize.height;
 
     float px = jpegU * landscapeWidth;
     float py = jpegV * landscapeHeight;

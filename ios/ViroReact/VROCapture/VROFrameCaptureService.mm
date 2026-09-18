@@ -74,8 +74,10 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
 /// Dimensions of the final JPEG (after rotation if applied)
 @property (nonatomic, assign) int outputWidth;
 @property (nonatomic, assign) int outputHeight;
-/// Whether the image was rotated 90° CCW for portrait
+/// Whether the image was rotated 90° for portrait (rotationDegrees == 90)
 @property (nonatomic, assign) BOOL rotatedToPortrait;
+/// Clockwise rotation applied to the landscape crop: 0, 90, 180 or 270
+@property (nonatomic, assign) int rotationDegrees;
 /// Whether jpegData actually holds HEIC bytes (HEIC requested + supported)
 @property (nonatomic, assign) BOOL isHeic;
 @end
@@ -96,6 +98,9 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
 @implementation VROFrameCaptureService {
     dispatch_queue_t _processingQueue;
     std::atomic<bool> _isProcessing;
+    // Interface rotation, read on the main thread and used on the capture
+    // queue (followsInterfaceOrientation). 90 = portrait.
+    std::atomic<int> _interfaceRotation;
     // FrameIds whose entries still hold a hi-res JPEG (oldest first).
     // Touched only on the serial _processingQueue.
     NSMutableArray<NSString *> *_hiResFrameIds;
@@ -144,6 +149,7 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
         _ciContext = [CIContext contextWithOptions:@{kCIContextUseSoftwareRenderer: @NO}];
 
         _isProcessing = false;
+        _interfaceRotation = 90;
         _lastCaptureTime = 0;
 
         // Defaults
@@ -430,6 +436,8 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
     NSInteger sessionId = [_ringBuffer currentSessionId];
     BOOL includeImage = _includeImageDataInEvent;
     BOOL verbose = _verboseLogging;
+    // One rotation per frame: the stream JPEG and its hi-res twin must agree.
+    int frameRotation = [self rotationDegreesForNextFrame];
 
     // Process on background queue
     dispatch_async(_processingQueue, ^{
@@ -438,7 +446,8 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
             VROJpegEncodeResult *encodeResult = [self encodeJPEGWithCrop:pixelBuffer
                                                             targetWidth:targetWidth
                                                            targetHeight:targetHeight
-                                                                quality:jpegQuality];
+                                                                quality:jpegQuality
+                                                        rotationDegrees:frameRotation];
 
             // Hi-res variant of the SAME frame, while the full-res camera
             // buffer is still in hand. Target dims share the small stream's
@@ -455,7 +464,8 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
                                            targetWidth:hiW
                                           targetHeight:hiH
                                                quality:hiResQuality
-                                               useHeic:hiResWantHeic];
+                                               useHeic:hiResWantHeic
+                                       rotationDegrees:frameRotation];
                 }
             }
             CVPixelBufferRelease(pixelBuffer);
@@ -486,6 +496,7 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
             int outputWidth = encodeResult.outputWidth;
             int outputHeight = encodeResult.outputHeight;
             BOOL rotatedToPortrait = encodeResult.rotatedToPortrait;
+            int rotationDegrees = encodeResult.rotationDegrees;
 
             // 2. Calculate JPEG-space intrinsics WITH CROP OFFSETS
             // These are in LANDSCAPE space (pre-rotation) for coordinate resolution
@@ -567,6 +578,7 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
             // Store PORTRAIT dimensions (what JS sees) - for display reference
             entry.jpegSize = CGSizeMake(outputWidth, outputHeight);
             entry.rotatedToPortrait = rotatedToPortrait;
+            entry.rotationDegrees = rotationDegrees;
 
             entry.intrinsicsAR = arIntrinsics;
             entry.arImageSize = arImageSize;
@@ -659,6 +671,7 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
             event[@"width"] = @(outputWidth);
             event[@"height"] = @(outputHeight);
             event[@"rotatedToPortrait"] = @(rotatedToPortrait);
+            event[@"rotationDegrees"] = @(rotationDegrees);
             event[@"exposureDuration"] = @(exposureDuration);
             // Lighting stats (optional — older JS just sees undefined).
             if (hasLightStats) {
@@ -751,19 +764,72 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
 - (VROJpegEncodeResult *)encodeJPEGWithCrop:(CVPixelBufferRef)pixelBuffer
                                 targetWidth:(int)targetWidth
                                targetHeight:(int)targetHeight
-                                    quality:(float)quality {
+                                    quality:(float)quality
+                            rotationDegrees:(int)rotationDegrees {
     return [self encodeWithCrop:pixelBuffer
                     targetWidth:targetWidth
                    targetHeight:targetHeight
                         quality:quality
-                        useHeic:NO];
+                        useHeic:NO
+                rotationDegrees:rotationDegrees];
+}
+
+#pragma mark - Frame Rotation (2.61.77)
+
+/// The clockwise rotation that makes the landscape sensor image upright for
+/// an interface orientation. The sensor's own orientation is landscape with
+/// the home edge on the right.
++ (int)rotationDegreesForInterfaceOrientation:(UIInterfaceOrientation)orientation {
+    switch (orientation) {
+        case UIInterfaceOrientationLandscapeRight: return 0;
+        case UIInterfaceOrientationLandscapeLeft: return 180;
+        case UIInterfaceOrientationPortraitUpsideDown: return 270;
+        default: return 90;
+    }
+}
+
+/// Main thread only: the foreground window scene's interface orientation.
++ (int)interfaceRotationDegrees {
+    UIInterfaceOrientation orientation = UIInterfaceOrientationPortrait;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive &&
+            [scene isKindOfClass:[UIWindowScene class]]) {
+            orientation = ((UIWindowScene *)scene).interfaceOrientation;
+            break;
+        }
+    }
+    return [self rotationDegreesForInterfaceOrientation:orientation];
+}
+
+- (void)refreshInterfaceRotation {
+    void (^read)(void) = ^{
+        self->_interfaceRotation.store([VROFrameCaptureService interfaceRotationDegrees]);
+    };
+    if ([NSThread isMainThread]) read();
+    else dispatch_async(dispatch_get_main_queue(), read);
+}
+
+- (void)setFollowsInterfaceOrientation:(BOOL)followsInterfaceOrientation {
+    _followsInterfaceOrientation = followsInterfaceOrientation;
+    [self refreshInterfaceRotation];
+}
+
+/// The rotation for the frame being captured. Legacy mode is always portrait.
+/// Following the interface, the cached value is used and refreshed for the
+/// next frame, so the capture queue never waits on the main thread.
+- (int)rotationDegreesForNextFrame {
+    if (!self.followsInterfaceOrientation) return 90;
+    int rotation = _interfaceRotation.load();
+    [self refreshInterfaceRotation];
+    return rotation;
 }
 
 - (VROJpegEncodeResult *)encodeWithCrop:(CVPixelBufferRef)pixelBuffer
                             targetWidth:(int)targetWidth
                            targetHeight:(int)targetHeight
                                 quality:(float)quality
-                                useHeic:(BOOL)useHeic {
+                                useHeic:(BOOL)useHeic
+                        rotationDegrees:(int)rotationDegrees {
 
     // Safety check for nil pixelBuffer
     if (!pixelBuffer) {
@@ -790,7 +856,11 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
     size_t srcHeight = CVPixelBufferGetHeight(pixelBuffer);
 
     // User passes PORTRAIT dimensions (e.g., 720x1280) as the desired final output.
-    // Since we rotate 90° CCW at the end, we need to crop LANDSCAPE first.
+    // The crop is always taken in LANDSCAPE (the sensor's space) and turned at
+    // the end, so the crop, the scale, the intrinsics and jpegToARTransform are
+    // the same for every rotation; only the last turn and the output size
+    // differ. In landscape (0/180) the output is the request transposed.
+    // Since we rotate at the end, we need to crop LANDSCAPE first.
     // Pre-rotation crop dimensions are swapped: cropWidth=targetHeight, cropHeight=targetWidth
     // After 90° CCW rotation: (cropWidth x cropHeight) → (targetWidth x targetHeight)
     int cropWidth = targetHeight;   // Landscape width = portrait height
@@ -833,7 +903,12 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
     CIImage *cropped = [[scaledImage imageByCroppingToRect:cropRect]
         imageByApplyingTransform:CGAffineTransformMakeTranslation(-cropRect.origin.x,
                                                                   -cropRect.origin.y)];
-    CIImage *upright = [cropped imageByApplyingOrientation:kCGImagePropertyOrientationRight];
+    CGImagePropertyOrientation turn = kCGImagePropertyOrientationRight;  // 90: portrait
+    if (rotationDegrees == 0) turn = kCGImagePropertyOrientationUp;
+    else if (rotationDegrees == 180) turn = kCGImagePropertyOrientationDown;
+    else if (rotationDegrees == 270) turn = kCGImagePropertyOrientationLeft;
+    BOOL transposed = (rotationDegrees == 90 || rotationDegrees == 270);
+    CIImage *upright = [cropped imageByApplyingOrientation:turn];
     upright = [upright imageByApplyingTransform:
         CGAffineTransformMakeTranslation(-upright.extent.origin.x, -upright.extent.origin.y)];
 
@@ -872,9 +947,10 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
     result.preRotationHeight = cropHeight;
     // After 90° CCW rotation of (cropWidth x cropHeight), output is (targetWidth x targetHeight)
     // This matches the user's requested portrait dimensions
-    result.outputWidth = targetWidth;   // User's requested portrait width
-    result.outputHeight = targetHeight; // User's requested portrait height
-    result.rotatedToPortrait = YES;
+    result.outputWidth = transposed ? targetWidth : cropWidth;
+    result.outputHeight = transposed ? targetHeight : cropHeight;
+    result.rotationDegrees = rotationDegrees;
+    result.rotatedToPortrait = (rotationDegrees == 90);
 
     return result;
 }
@@ -1015,6 +1091,7 @@ static NSArray *VROFlattenIntrinsicsRowMajor(matrix_float3x3 m) {
         result[@"ambientColorTemperature"] = @(entry.ambientColorTemperature);
     }
     result[@"rotatedToPortrait"] = @(entry.rotatedToPortrait);
+    result[@"rotationDegrees"] = @(entry.rotationDegrees);
 
     if (wantHiRes) {
         if (!entry.hiResJpegData) {

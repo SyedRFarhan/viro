@@ -296,8 +296,11 @@ typedef void (^RecordingStartCompletionHandler)(BOOL success,
 
 // recordVideo:NO = pose-only mode — session.jsonl without video.mp4, for a
 // caller whose video already comes from the rendered-take recorder.
+// videoFollowsOrientation:YES = the container rotation follows the interface
+// orientation the take started in (2.61.77); NO keeps the portrait 90.
 - (void)startRecording:(NSString *)outputDir
             recordVideo:(BOOL)recordVideo
+videoFollowsOrientation:(BOOL)videoFollowsOrientation
       completionHandler:(RecordingStartCompletionHandler)completionHandler;
 
 - (void)stopRecording;

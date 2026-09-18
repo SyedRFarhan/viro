@@ -459,6 +459,10 @@ RCT_EXPORT_METHOD(startRecording:(nonnull NSNumber *)reactTag
     // recordVideo:false = pose-only mode: session.jsonl without video.mp4,
     // for a caller whose video already comes from the rendered-take recorder.
     BOOL recordVideo = options[@"recordVideo"] == nil ? YES : [options[@"recordVideo"] boolValue];
+    // videoFollowsOrientation:true = video.mp4's container rotation follows the
+    // interface orientation the take started in (2.61.77); default is the
+    // portrait 90 it has always been.
+    BOOL videoFollowsOrientation = [options[@"videoFollowsOrientation"] boolValue];
     [self.bridge.uiManager addUIBlock:^(__unused RCTUIManager *uiManager,
                                         NSDictionary<NSNumber *, UIView *> *viewRegistry) {
         @try {
@@ -478,6 +482,7 @@ RCT_EXPORT_METHOD(startRecording:(nonnull NSNumber *)reactTag
 
             [component startRecording:outputDir
                           recordVideo:recordVideo
+              videoFollowsOrientation:videoFollowsOrientation
                      completionHandler:^(BOOL success, NSString *error) {
                 NSMutableDictionary *result = [NSMutableDictionary new];
                 [result setObject:@(success) forKey:@"success"];

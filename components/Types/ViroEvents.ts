@@ -892,6 +892,16 @@ export type ViroFrameStreamConfig = {
   includeImageData?: boolean;
   /** Per-frame native debug logging (default: false). */
   verbose?: boolean;
+  /**
+   * How frames are turned upright (fork >= 2.61.77). 'portrait' (default):
+   * always turned 90° clockwise, whatever way the phone is held, so `width`
+   * and `height` are the portrait request. 'interface': turned to match the
+   * interface orientation, so a frame is upright to the scene in landscape
+   * too, and in landscape its size is the request transposed. Intrinsics and
+   * jpegToARTransform stay in the pre-rotation landscape space either way;
+   * `rotationDegrees` on each frame is the one number that maps back to it.
+   */
+  orientation?: "portrait" | "interface";
 
   // ── Hi-res keyframe variant (fork >= 2.61.65) ─────────────────────────
   // A second, high-resolution JPEG of each streamed frame — same aspect
@@ -978,7 +988,15 @@ export type ViroFrameDataResult = {
   // ── getFrameDataWithOptions extras (fork >= 2.61.65) ──────────────────
   /** ARCamera exposure duration (seconds) — the motion-blur signal. */
   exposureDuration?: number;
+  /** True when rotationDegrees is 90. Kept for consumers that predate it. */
   rotatedToPortrait?: boolean;
+  /**
+   * Clockwise turn, in degrees, from the landscape sensor crop to this image
+   * (fork >= 2.61.77): 90 portrait, 0 landscape with the home edge on the
+   * right, 180 landscape with it on the left, 270 upside down. Absent on
+   * older forks: read `rotatedToPortrait ? 90 : 0`.
+   */
+  rotationDegrees?: 0 | 90 | 180 | 270;
   /** Flat 9 row-major JPEG-space intrinsics for the RETURNED variant. */
   intrinsics?: number[];
   /** Base64 float32 depth (meters), AR-image space, row-major, unpadded. */
@@ -1082,6 +1100,16 @@ export type ViroFrameEvent = {
    * Format: [a, b, 0, c, d, 0, tx, ty, 1] (3x3 affine matrix as flat array)
    */
   jpegToARTransform: number[];
+
+  /** True when rotationDegrees is 90. Kept for consumers that predate it. */
+  rotatedToPortrait?: boolean;
+  /**
+   * Clockwise turn, in degrees, from the landscape sensor crop to this image
+   * (fork >= 2.61.77): 90 portrait, 0 landscape with the home edge on the
+   * right, 180 landscape with it on the left, 270 upside down. `intrinsics`
+   * and `jpegToARTransform` are in the PRE-rotation landscape space.
+   */
+  rotationDegrees?: 0 | 90 | 180 | 270;
 
   /** Current AR tracking state */
   trackingState: ViroFrameTrackingState;

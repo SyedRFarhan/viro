@@ -13,6 +13,34 @@
 
 @implementation VROFrameEntry
 
+/// rotationDegrees, or what rotatedToPortrait implies for an entry written
+/// before the field existed.
+- (int)effectiveRotationDegrees {
+    if (_rotationDegrees != 0) return _rotationDegrees;
+    return _rotatedToPortrait ? 90 : 0;
+}
+
+- (CGSize)landscapeJpegSize {
+    int rotation = [self effectiveRotationDegrees];
+    if (rotation == 90 || rotation == 270) {
+        return CGSizeMake(_jpegSize.height, _jpegSize.width);
+    }
+    return _jpegSize;
+}
+
+// The JPEG is the landscape crop turned clockwise by the rotation, so the
+// way back is the inverse turn. 90: a landscape point (U,V) sits at
+// (1-V, U) in the JPEG, hence U = v, V = 1 - u (the mapping this code has
+// always used for portrait).
+- (void)landscapeU:(float *)outU v:(float *)outV fromJpegU:(float)u v:(float)v {
+    switch ([self effectiveRotationDegrees]) {
+        case 90:  *outU = v;        *outV = 1.0f - u; break;
+        case 180: *outU = 1.0f - u; *outV = 1.0f - v; break;
+        case 270: *outU = 1.0f - v; *outV = u;        break;
+        default:  *outU = u;        *outV = v;        break;
+    }
+}
+
 - (void)dealloc {
     // Release retained CVPixelBuffer if present
     if (_depthBuffer) {

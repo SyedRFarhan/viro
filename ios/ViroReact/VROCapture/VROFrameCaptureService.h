@@ -48,6 +48,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// JPEG compression quality (0.0-1.0, default: 0.7)
 @property (nonatomic, assign) float jpegQuality;
 
+/// How streamed frames are turned upright (2.61.77). NO (default, legacy):
+/// always rotated 90° clockwise to portrait, whatever way the phone is held.
+/// YES: rotated to match the interface orientation, so a frame is upright to
+/// the scene in landscape too. Either way each frame reports `rotationDegrees`.
+@property (nonatomic, assign) BOOL followsInterfaceOrientation;
+
 #pragma mark - Hi-Res Variant (recon/texturing keyframes)
 
 /// Also encode a high-resolution JPEG of each streamed frame (default: NO).
