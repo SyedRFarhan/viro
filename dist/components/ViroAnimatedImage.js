@@ -40,17 +40,18 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ViroAnimatedImage = void 0;
 const React = __importStar(require("react"));
 const react_native_1 = require("react-native");
 // @ts-ignore
-const resolveAssetSource_1 = __importDefault(require("react-native/Libraries/Image/resolveAssetSource"));
+// The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
+// see ViroAssetSource.ts for why, and what it falls back to.
+const ViroAssetSource_1 = require("./Utilities/ViroAssetSource");
 const ViroProps_1 = require("./Utilities/ViroProps");
 const ViroBase_1 = require("./ViroBase");
+const ViroPlatform_1 = require("./Utilities/ViroPlatform");
+const ViroUnsupported_1 = require("./Utilities/ViroUnsupported");
 class ViroAnimatedImage extends ViroBase_1.ViroBase {
     _component = null;
     _onLoadStart = (event) => {
@@ -60,12 +61,18 @@ class ViroAnimatedImage extends ViroBase_1.ViroBase {
         this.props.onLoadEnd && this.props.onLoadEnd(event);
     };
     render() {
+        // ViroAnimatedImage's view manager is excluded from the visionOS renderer, so React has no view
+        // config for it and mounting fails with "View config not found".
+        if (ViroPlatform_1.isVisionOS) {
+            (0, ViroUnsupported_1.warnUnsupported)("ViroAnimatedImage", "Apple Vision Pro", "Animated images need the OpenGL texture path, which visionOS does not have.");
+            return null;
+        }
         (0, ViroProps_1.checkMisnamedProps)("ViroAnimatedImage", this.props);
         var defaultPlaceholder = require("./Resources/viro_blank.png");
-        var imgsrc = (0, resolveAssetSource_1.default)(this.props.source);
+        var imgsrc = (0, ViroAssetSource_1.resolveViroAssetSource)(this.props.source);
         var placeholderSrc;
         if (this.props.placeholderSource) {
-            placeholderSrc = (0, resolveAssetSource_1.default)(this.props.placeholderSource);
+            placeholderSrc = (0, ViroAssetSource_1.resolveViroAssetSource)(this.props.placeholderSource);
         }
         else {
             switch (react_native_1.Platform.OS) {
@@ -76,7 +83,7 @@ class ViroAnimatedImage extends ViroBase_1.ViroBase {
                     */
                     break;
                 case "android":
-                    placeholderSrc = (0, resolveAssetSource_1.default)(defaultPlaceholder);
+                    placeholderSrc = (0, ViroAssetSource_1.resolveViroAssetSource)(defaultPlaceholder);
                     break;
             }
         }

@@ -1,5 +1,4 @@
 import * as React from "react";
-import { Platform } from "react-native";
 import { Viro3DObject } from "../../Viro3DObject";
 import { ViroImage } from "../../ViroImage";
 import { ViroText } from "../../ViroText";
@@ -19,17 +18,23 @@ import {
   interpolateDisplayTemplate,
 } from "./apiRequestHelpers";
 import { parseMaterialConfig, studioMaterialName } from "./materialConfig";
-import { DragConfiguration } from "./dragConfiguration";
+import { DragConfiguration, type DragSurface } from "./dragConfiguration";
 import {
   buildViroPhysicsBody,
+  isPhysicsWorldEnabled,
   parsePhysicsBodyConfig,
   shouldUseKinematicPhysicsDrag,
 } from "./physicsConfig";
 import { StudioVariableStore } from "./variableStore";
 import { StudioVisibilityStore } from "./visibilityStore";
-import { StudioPlacementStore } from "./placementStore";
+import { StudioPlacementStore, isTapToPlaceAsset } from "./placementStore";
+import { studioAssetPosition } from "./assetPosition";
+import type { StudioDragStore } from "./dragStore";
+import type { Vec3 } from "../colocation/frameMath";
 
 type SceneNavigator = any;
+/** A drag reports its world position; the scene tracks and shares it. */
+type DragNotify = (assetId: string, worldPosition?: Vec3) => void;
 
 export type NodeConfig = {
   position: [number, number, number];
@@ -46,6 +51,9 @@ export type NodeConfig = {
     maxDistance: number;
   };
   physicsBody?: Record<string, unknown>;
+  /** The body while another device drags it: kinematic, so it follows their writes. */
+  lockedPhysicsBody?: Record<string, unknown>;
+  /** Authored velocity, sent once on mount rather than on the body. */
   viroTag?: string;
   onClick?: () => void;
   // On Gaze (headset eye-gaze). Setting it enables the node's native canHover.
@@ -55,9 +63,37 @@ export type NodeConfig = {
     source: number
   ) => void;
   animation?: ViroAnimationProp;
+  /** Web only: the renderer handle for this node, as it is created and as it goes. */
+  onNodeHandle?: (handle: number) => void;
+  /** Told when this asset's model, image or video fails to load. */
+  onAssetError?: StudioAssetErrorHandler;
 };
 
-/** Clamps Z to -2 for non-trigger assets to guarantee visibility. */
+/** An asset that failed to load, and why. */
+export type StudioAssetErrorHandler = (asset: StudioAsset, error: Error) => void;
+
+/**
+ * The asset's onError: logged as before, and handed to the host when it asked.
+ * Before this the console was the only place a failure went, and a host's error
+ * tracking hooks window.onerror and unhandledrejection, neither of which a
+ * caught load error ever reaches.
+ */
+function assetErrorHandler(asset: StudioAsset, config: NodeConfig, kind: string) {
+  return (e: unknown) => {
+    console.error(`[Studio] ${kind} "${asset.name}" error:`, e);
+    if (!config.onAssetError) return;
+    const error =
+      e instanceof Error
+        ? e
+        : new Error(
+            typeof e === "object" && e && "nativeEvent" in e
+              ? JSON.stringify((e as { nativeEvent: unknown }).nativeEvent)
+              : String(e)
+          );
+    config.onAssetError(asset, error);
+  };
+}
+
 export function createNodeConfig(
   asset: StudioAsset,
   sceneNavigator: SceneNavigator | undefined,
@@ -67,56 +103,38 @@ export function createNodeConfig(
   animationStates?: Record<string, ViroAnimationProp>,
   isDragActive?: (assetId: string) => boolean,
   onSceneChange?: (sceneId: string, sceneName: string) => void,
-  runtimeCtx?: SequenceRuntimeContext
+  runtimeCtx?: SequenceRuntimeContext,
+  // The detected plane this asset is anchored to, once the session has found
+  // one. Only the assets under the plane wrapper have it.
+  dragSurface?: DragSurface | null
 ): NodeConfig {
-  const hasTriggerImage = !!asset.trigger_image_url;
-  // Tap-to-place stores the author position as an OFFSET from the runtime tap
-  // point (PlaceableNode adds it), so the camera-relative -2 default and the
-  // "too close" clamp — both meant for camera/plane assets — must not apply.
-  const isTapToPlace = !!asset.tap_to_place && !hasTriggerImage;
+  const position = studioAssetPosition(asset);
 
-  // `world_placement` means the coordinates are a point in the world, not a
-  // camera-relative offset an author typed. The clamp below exists to stop an
-  // author putting an object inside the user's face, and it cannot tell the two
-  // apart: applied to a world coordinate it silently rewrites it to -2, which
-  // pins the object in front of the view. That reads as "the anchor does not
-  // stay fixed", and the only notice is the warning below.
-  const isWorldPlacement = !!(asset as { world_placement?: boolean }).world_placement;
-  let posZ = asset.position_z ?? (isTapToPlace ? 0 : -2);
-  if (!hasTriggerImage && !isTapToPlace && !isWorldPlacement && posZ > -0.5) {
-    console.warn(
-      `[Studio/NodeFactory] Asset "${asset.name}" Z=${posZ} too close, clamping to -2`
-    );
-    posZ = -2;
-  }
-
-  const position: [number, number, number] = [
-    asset.position_x ?? 0,
-    asset.position_y ?? 0,
-    posZ,
-  ];
-
-  // Apply trigger image orientation offset to rotation Z
-  let rotationZ = asset.rotation_z ?? 0;
-  if (hasTriggerImage && asset.trigger_image_orientation) {
-    const offsets: Record<string, number> = {
-      Left: -90,
-      Right: 90,
-      Down: 180,
-      Up: 0,
-    };
-    rotationZ += offsets[asset.trigger_image_orientation] ?? 0;
-  }
-
+  // A trigger image's orientation describes the uploaded FILE, not the surface
+  // it is printed on and not a rotation for the content: it says where the top
+  // of that file is, so a sideways or upside-down file is still recognised.
+  // virocore acts on it by correcting the pixels before the tracker sees them
+  // (VROARSessionARCore rotates the grayscale buffer, VROARImageTargetiOS passes
+  // a CGImagePropertyOrientation to ARReferenceImage), so the anchor frame comes
+  // back the same whatever it is set to. This used to add Left -90, Right 90 and
+  // Down 180 to rotation Z, which nothing cancelled: content on any non-Up
+  // marker was drawn turned, upside down in the Down case.
   const rotation: [number, number, number] = [
     asset.rotation_x ?? 0,
     asset.rotation_y ?? 0,
-    rotationZ,
+    asset.rotation_z ?? 0,
   ];
 
+  // Zero, negative and non-finite scales are degenerate transforms rather than
+  // small ones, so they fall back to 1. Everything else passes through, large
+  // values included: scale doubles as compensation for a model's own units, so a
+  // mesh authored in centimetres legitimately needs about 100. This replaced a
+  // pair of rules that substituted 0.1 below 0.01 and 2 above 10, which rendered
+  // an asset authored at 13 more than six times too small with no way to tell.
+  // Editors that author these scenes apply the same rule, and hold their own
+  // copy of it since this package does not depend on them.
   let scaleValue = asset.scale ?? 1;
-  if (scaleValue < 0.01) scaleValue = 0.1;
-  if (scaleValue > 10) scaleValue = 2;
+  if (!Number.isFinite(scaleValue) || scaleValue <= 0) scaleValue = 1;
   const scale: [number, number, number] = [scaleValue, scaleValue, scaleValue];
 
   const dragType = DragConfiguration.getDragType(asset, scene);
@@ -125,19 +143,35 @@ export function createNodeConfig(
   if (dragType === "FixedToPlane") {
     dragPlane = DragConfiguration.getDragPlane(
       scene?.plane_direction ?? "Horizontal",
-      position
+      position,
+      dragSurface
     );
   }
 
-  const parsedPhysics = parsePhysicsBodyConfig(asset.physics_config);
+  // Both the body and its collision tag hang off the scene's physics switch
+  // (isPhysicsWorldEnabled), which is what the Studio UI, its editor preview and
+  // the apply_physics tool all treat as the switch.
+  const parsedPhysics = isPhysicsWorldEnabled(scene)
+    ? parsePhysicsBodyConfig(asset.physics_config)
+    : null;
   const dragActive = isDragActive?.(asset.id) ?? false;
   const physicsBody = parsedPhysics
     ? buildViroPhysicsBody(parsedPhysics, {
         kinematicDragOverride:
           dragActive && shouldUseKinematicPhysicsDrag(asset, parsedPhysics),
+        scale: scaleValue,
       })
     : undefined;
   const viroTag = parsedPhysics ? asset.id : undefined;
+  const lockedPhysicsBody =
+    parsedPhysics &&
+    dragType &&
+    shouldUseKinematicPhysicsDrag(asset, parsedPhysics)
+      ? buildViroPhysicsBody(parsedPhysics, {
+          kinematicDragOverride: true,
+          scale: scaleValue,
+        })
+      : undefined;
 
   const onClick = createOnClickHandler(
     asset,
@@ -157,6 +191,7 @@ export function createNodeConfig(
     dragType,
     dragPlane,
     physicsBody,
+    ...(lockedPhysicsBody ? { lockedPhysicsBody } : {}),
     viroTag,
     onClick,
     animation,
@@ -221,7 +256,7 @@ function create3DObject(
   asset: StudioAsset,
   config: NodeConfig,
   onAssetLoaded?: (id: string) => void,
-  notifyPhysicsDrag?: (assetId: string) => void,
+  notifyPhysicsDrag?: DragNotify,
   onCollision?: (
     viroTag: string,
     collidedPoint: [number, number, number],
@@ -236,16 +271,6 @@ function create3DObject(
 
   const modelType = inferModelType(asset.file_url);
 
-  // Android: slightly reduce scale for stability
-  const scale =
-    Platform.OS === "android"
-      ? ([
-          config.scale[0] * 0.8,
-          config.scale[1] * 0.8,
-          config.scale[2] * 0.8,
-        ] as [number, number, number])
-      : config.scale;
-
   const hasMaterialConfig = parseMaterialConfig(asset.material_config) !== null;
   const shaderOverrides = hasMaterialConfig
     ? [studioMaterialName(asset.id)]
@@ -258,21 +283,19 @@ function create3DObject(
       source={{ uri: asset.file_url }}
       position={config.position}
       rotation={config.rotation}
-      scale={scale}
+      scale={config.scale}
       type={modelType}
       dragType={config.dragType}
       dragPlane={config.dragPlane}
       animation={config.animation as any}
       onClick={config.onClick}
-      renderingOrder={Platform.OS === "android" ? 1 : 0}
+      {...(config.onNodeHandle ? { onNodeHandle: config.onNodeHandle } : {})}
       onLoadEnd={() => onAssetLoaded?.(asset.id)}
-      onError={(e) =>
-        console.error(`[Studio] 3D model "${asset.name}" error:`, e)
-      }
+      onError={assetErrorHandler(asset, config, "3D model")}
       // Viro derives native canDrag from `onDrag != undefined`; without this prop
       // the drag recognizer is never attached, even when dragType is set.
       {...(config.dragType
-        ? { onDrag: () => notifyPhysicsDrag?.(asset.id) }
+        ? { onDrag: (to: Vec3) => notifyPhysicsDrag?.(asset.id, to) }
         : {})}
       {...(shaderOverrides ? { shaderOverrides } : {})}
       {...(config.physicsBody
@@ -288,7 +311,7 @@ function createImage(
   asset: StudioAsset,
   config: NodeConfig,
   onAssetLoaded?: (id: string) => void,
-  notifyPhysicsDrag?: (assetId: string) => void,
+  notifyPhysicsDrag?: DragNotify,
   onCollision?: (
     viroTag: string,
     collidedPoint: [number, number, number],
@@ -306,16 +329,23 @@ function createImage(
       key={asset.id}
       {...(nodeRef ? { ref: nodeRef as any } : {})}
       source={{ uri: asset.file_url }}
+      // No width or height props, so the bridges derive the height from the
+      // image's own aspect on load, but only build the quad from it under
+      // ScaleToFill; the default StretchToFill keeps the 1x1 quad and squashes
+      // the picture. The crop this mode also selects needs explicit size props,
+      // so the UVs stay 0 to 1.
+      resizeMode="ScaleToFill"
       position={config.position}
       rotation={config.rotation}
       scale={config.scale}
       dragType={config.dragType}
       animation={config.animation as any}
       onClick={config.onClick}
+      {...(config.onNodeHandle ? { onNodeHandle: config.onNodeHandle } : {})}
       onLoadEnd={() => onAssetLoaded?.(asset.id)}
-      onError={(e) => console.error(`[Studio] Image "${asset.name}" error:`, e)}
+      onError={assetErrorHandler(asset, config, "Image")}
       {...(config.dragType
-        ? { onDrag: () => notifyPhysicsDrag?.(asset.id) }
+        ? { onDrag: (to: Vec3) => notifyPhysicsDrag?.(asset.id, to) }
         : {})}
       {...(config.physicsBody
         ? { physicsBody: config.physicsBody as any, viroTag: config.viroTag }
@@ -336,7 +366,7 @@ const VariableText: React.FC<{
   asset: StudioAsset;
   config: NodeConfig;
   store?: StudioVariableStore;
-  notifyPhysicsDrag?: (assetId: string) => void;
+  notifyPhysicsDrag?: DragNotify;
   onCollision?: (
     viroTag: string,
     collidedPoint: [number, number, number],
@@ -349,6 +379,9 @@ const VariableText: React.FC<{
   visible?: boolean;
   position?: [number, number, number];
   rotation?: [number, number, number];
+  // From DragNode while another device holds the asset.
+  dragLocked?: boolean;
+  physicsBody?: Record<string, unknown>;
 }> = ({
   asset,
   config,
@@ -359,7 +392,10 @@ const VariableText: React.FC<{
   visible,
   position,
   rotation,
+  dragLocked,
+  physicsBody,
 }) => {
+  const body = physicsBody ?? config.physicsBody;
   const template = asset.name ?? "";
   const compute = () =>
     store
@@ -385,19 +421,21 @@ const VariableText: React.FC<{
       dragType={config.dragType}
       animation={config.animation as any}
       onClick={config.onClick}
+      {...(config.onNodeHandle ? { onNodeHandle: config.onNodeHandle } : {})}
       {...(visible === undefined ? {} : { visible })}
       style={{
         fontFamily: "Arial",
         fontSize: 20,
         color: "#FFFFFF",
         textAlign: "center",
+        // Centred on the node rather than hung from the top of its box, so the
+        // authored position is where the text is at any scale.
+        textAlignVertical: "center",
       }}
-      {...(config.dragType
-        ? { onDrag: () => notifyPhysicsDrag?.(asset.id) }
+      {...(config.dragType && !dragLocked
+        ? { onDrag: (to: Vec3) => notifyPhysicsDrag?.(asset.id, to) }
         : {})}
-      {...(config.physicsBody
-        ? { physicsBody: config.physicsBody as any, viroTag: config.viroTag }
-        : {})}
+      {...(body ? { physicsBody: body as any, viroTag: config.viroTag } : {})}
       {...(onCollision ? { onCollision: onCollision as any } : {})}
       {...(config.onGaze ? { onGaze: config.onGaze as any } : {})}
     />
@@ -435,8 +473,9 @@ const VisibleNode: React.FC<{
  * asset, then mounts it at the tap point with the author position AND rotation
  * applied relative to where the user was facing when they tapped (see
  * StudioPlacementStore.resolvePlacedPosition / resolvePlacedRotation), and hands
- * off to VisibleNode so Set Visibility still applies. Rendered at scene root
- * (world space), never inside a plane wrapper.
+ * off to VisibleNode so Set Visibility still applies. Never inside a plane
+ * wrapper: the position is in the frame the node renders in, world coordinates
+ * at the scene root, or scene-origin coordinates while shared.
  */
 const PlaceableNode: React.FC<{
   assetId: string;
@@ -453,14 +492,20 @@ const PlaceableNode: React.FC<{
   visibilityStore,
   children,
 }) => {
-  const [placed, setPlaced] = React.useState(() => store.isPlaced(assetId));
+  // The position rather than a placed flag: a shared session can move an asset
+  // that is already placed, and only a new position re-renders it.
+  const [placedAt, setPlacedAt] = React.useState(() =>
+    store.getPosition(assetId)
+  );
 
   React.useEffect(() => {
-    setPlaced(store.isPlaced(assetId));
-    return store.subscribe(assetId, () => setPlaced(store.isPlaced(assetId)));
+    setPlacedAt(store.getPosition(assetId));
+    return store.subscribe(assetId, () =>
+      setPlacedAt(store.getPosition(assetId))
+    );
   }, [store, assetId]);
 
-  if (!placed) return null;
+  if (!placedAt) return null;
 
   const position =
     store.resolvePlacedPosition(assetId, authorPosition) ?? authorPosition;
@@ -474,10 +519,86 @@ const PlaceableNode: React.FC<{
   );
 };
 
+/** Far below what can be seen, and enough to make a prop a change. */
+const DRAG_REPAINT_NUDGE_M = 1e-6;
+
+/**
+ * The props a DragNode hands its node. Injected ones (from VisibleNode and
+ * PlaceableNode) pass through, another device's drag position wins over them,
+ * and while that device holds the asset it cannot be dragged here.
+ */
+export function dragNodeProps(
+  drag: { position?: Vec3; locked: boolean; revision: number },
+  injected: Record<string, unknown>,
+  childPosition: Vec3 | undefined,
+  isText: boolean,
+  lockedPhysicsBody?: Record<string, unknown>
+): Record<string, unknown> {
+  const props: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(injected)) {
+    if (value !== undefined) props[key] = value;
+  }
+  const base =
+    drag.position ?? (props.position as Vec3 | undefined) ?? childPosition;
+  // A prop equal to the last one is never sent to native, and a refused drag
+  // moved the node there natively, so a repaint has to differ from it.
+  if (base) {
+    props.position =
+      drag.revision % 2 === 1
+        ? [base[0], base[1] + DRAG_REPAINT_NUDGE_M, base[2]]
+        : base;
+  }
+  if (drag.locked) {
+    // canDrag follows onDrag (see create3DObject).
+    if (isText) props.dragLocked = true;
+    else props.onDrag = undefined;
+    if (lockedPhysicsBody) props.physicsBody = lockedPhysicsBody;
+  }
+  return props;
+}
+
+/**
+ * Moves a draggable node where another device in a shared session dragged it,
+ * subscribing to its own asset so a remote drag repaints this node alone.
+ */
+const DragNode: React.FC<{
+  assetId: string;
+  store: StudioDragStore;
+  lockedPhysicsBody?: Record<string, unknown>;
+  children: React.ReactElement<any>;
+  visible?: boolean;
+  position?: Vec3;
+  rotation?: Vec3;
+}> = ({ assetId, store, lockedPhysicsBody, children, ...injected }) => {
+  const read = () => ({
+    position: store.getPosition(assetId),
+    locked: store.isLocked(assetId),
+    revision: store.revision(assetId),
+  });
+  const [drag, setDrag] = React.useState(read);
+
+  React.useEffect(() => {
+    setDrag(read());
+    return store.subscribe(assetId, () => setDrag(read()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [store, assetId]);
+
+  return React.cloneElement(
+    children,
+    dragNodeProps(
+      drag,
+      injected,
+      children.props.position ?? children.props.config?.position,
+      children.type === VariableText,
+      lockedPhysicsBody
+    )
+  );
+};
+
 function createText(
   asset: StudioAsset,
   config: NodeConfig,
-  notifyPhysicsDrag?: (assetId: string) => void,
+  notifyPhysicsDrag?: DragNotify,
   store?: StudioVariableStore,
   onCollision?: (
     viroTag: string,
@@ -502,7 +623,7 @@ function createText(
 function createVideo(
   asset: StudioAsset,
   config: NodeConfig,
-  notifyPhysicsDrag?: (assetId: string) => void,
+  notifyPhysicsDrag?: DragNotify,
   onCollision?: (
     viroTag: string,
     collidedPoint: [number, number, number],
@@ -526,11 +647,12 @@ function createVideo(
       dragType={config.dragType}
       animation={config.animation as any}
       onClick={config.onClick}
+      {...(config.onNodeHandle ? { onNodeHandle: config.onNodeHandle } : {})}
       loop={true}
       muted={false}
-      onError={(e) => console.error(`[Studio] Video "${asset.name}" error:`, e)}
+      onError={assetErrorHandler(asset, config, "Video")}
       {...(config.dragType
-        ? { onDrag: () => notifyPhysicsDrag?.(asset.id) }
+        ? { onDrag: (to: Vec3) => notifyPhysicsDrag?.(asset.id, to) }
         : {})}
       {...(config.physicsBody
         ? { physicsBody: config.physicsBody as any, viroTag: config.viroTag }
@@ -555,7 +677,7 @@ export function createNode(
     collidedNormal: [number, number, number]
   ) => void,
   isDragActive?: (assetId: string) => boolean,
-  notifyPhysicsDrag?: (assetId: string) => void,
+  notifyPhysicsDrag?: DragNotify,
   onSceneChange?: (sceneId: string, sceneName: string) => void,
   runtimeCtx?: SequenceRuntimeContext,
   // When set (proximity-target assets), captures the live Viro node so the host
@@ -566,7 +688,15 @@ export function createNode(
     isHovering: boolean,
     position: [number, number, number],
     source: number
-  ) => void
+  ) => void,
+  // See createNodeConfig.
+  dragSurface?: DragSurface | null,
+  // The web host's half of registerProximityTarget. Native reads a node's
+  // transform off its component ref; web reads it off a renderer handle, since
+  // these components' props carry an index signature that makes them unsafe
+  // behind forwardRef (see useViroNode's onNodeHandle). Only one is ever set.
+  registerProximityNode?: (assetId: string, handle: number) => void,
+  onAssetError?: StudioAssetErrorHandler
 ): React.ReactElement | null {
   const type = resolveType(asset);
   const config = createNodeConfig(
@@ -578,68 +708,93 @@ export function createNode(
     animationStates,
     isDragActive,
     onSceneChange,
-    runtimeCtx
+    runtimeCtx,
+    dragSurface
   );
   config.onGaze = onGaze;
+  config.onAssetError = onAssetError;
 
   const proximityRef = registerProximityTarget
     ? (ref: unknown) => registerProximityTarget(asset.id, ref)
     : undefined;
-
-  let node: React.ReactElement | null;
-  switch (type) {
-    case "3D-MODEL":
-      // NOTE: notifyPhysicsDrag and onCollision are distinct wirings — keep both;
-      // a drag-only merge here once silently killed collisions.
-      node = create3DObject(
-        asset,
-        config,
-        onAssetLoaded,
-        notifyPhysicsDrag,
-        onCollision,
-        proximityRef
-      );
-      break;
-    case "IMAGE":
-      node = createImage(
-        asset,
-        config,
-        onAssetLoaded,
-        notifyPhysicsDrag,
-        onCollision,
-        proximityRef
-      );
-      break;
-    case "TEXT":
-      node = createText(
-        asset,
-        config,
-        notifyPhysicsDrag,
-        runtimeCtx?.variableStore,
-        onCollision,
-        proximityRef
-      );
-      break;
-    case "VIDEO":
-      node = createVideo(
-        asset,
-        config,
-        notifyPhysicsDrag,
-        onCollision,
-        proximityRef
-      );
-      break;
-    default:
-      console.warn(`[Studio] Unknown asset type "${type}" for "${asset.name}"`);
-      return null;
+  if (registerProximityNode) {
+    config.onNodeHandle = (handle: number) =>
+      registerProximityNode(asset.id, handle);
   }
 
-  if (!node) return null;
+  const buildNode = (
+    nodeRef?: (ref: unknown) => void
+  ): React.ReactElement | null => {
+    switch (type) {
+      case "3D-MODEL":
+        // NOTE: notifyPhysicsDrag and onCollision are distinct wirings — keep
+        // both; a drag-only merge here once silently killed collisions.
+        return create3DObject(
+          asset,
+          config,
+          onAssetLoaded,
+          notifyPhysicsDrag,
+          onCollision,
+          nodeRef
+        );
+      case "IMAGE":
+        return createImage(
+          asset,
+          config,
+          onAssetLoaded,
+          notifyPhysicsDrag,
+          onCollision,
+          nodeRef
+        );
+      case "TEXT":
+        return createText(
+          asset,
+          config,
+          notifyPhysicsDrag,
+          runtimeCtx?.variableStore,
+          onCollision,
+          nodeRef
+        );
+      case "VIDEO":
+        return createVideo(
+          asset,
+          config,
+          notifyPhysicsDrag,
+          onCollision,
+          nodeRef
+        );
+      default:
+        console.warn(
+          `[Studio] Unknown asset type "${type}" for "${asset.name}"`
+        );
+        return null;
+    }
+  };
+
+  const built = buildNode(proximityRef);
+
+  if (!built) return null;
+
+  // Marker content sits on each device's own image, so its drags stay local.
+  const dragStore = runtimeCtx?.dragStore;
+  const node =
+    dragStore && config.dragType && !asset.trigger_image_url ? (
+      <DragNode
+        assetId={asset.id}
+        store={dragStore}
+        lockedPhysicsBody={config.lockedPhysicsBody}
+      >
+        {built}
+      </DragNode>
+    ) : (
+      built
+    );
 
   // Tap-to-place assets are withheld until placed; PlaceableNode then mounts the
   // node at the tap point with the author position and rotation applied relative
-  // to the user's facing, and wraps it in VisibleNode itself.
-  if (asset.tap_to_place && runtimeCtx?.placementStore) {
+  // to the user's facing, and wraps it in VisibleNode itself. A marker asset is
+  // never gated this way, whatever the flag says (isTapToPlaceAsset).
+  if (isTapToPlaceAsset(asset) && runtimeCtx?.placementStore) {
     return (
       <PlaceableNode
         key={asset.id}

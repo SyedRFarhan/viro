@@ -32,9 +32,6 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ViroARScene = void 0;
 /**
@@ -49,10 +46,16 @@ const ViroSceneContext_1 = require("../ViroSceneContext");
 const React = __importStar(require("react"));
 const react_native_1 = require("react-native");
 // @ts-ignore
-const resolveAssetSource_1 = __importDefault(require("react-native/Libraries/Image/resolveAssetSource"));
+// The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
+// see ViroAssetSource.ts for why, and what it falls back to.
+const ViroAssetSource_1 = require("../Utilities/ViroAssetSource");
 const ViroBase_1 = require("../ViroBase");
 const ViroConstants_1 = require("../ViroConstants");
-const ViroCameraModule = react_native_1.NativeModules.ViroCameraModule;
+const ViroPlatform_1 = require("../Utilities/ViroPlatform");
+const ViroUnsupported_1 = require("../Utilities/ViroUnsupported");
+const ViroImmersiveSpaceGate_1 = require("../VisionOS/ViroImmersiveSpaceGate");
+const ViroNativeModule_1 = require("../Utilities/ViroNativeModule");
+const ViroCameraModule = (0, ViroNativeModule_1.withMissingModuleFallback)(react_native_1.NativeModules.ViroCameraModule, "ViroCameraModule");
 class ViroARScene extends ViroBase_1.ViroBase {
     onTrackingFirstInitialized = false;
     _onCameraARHitTest = (event) => {
@@ -206,7 +209,7 @@ class ViroARScene extends ViroBase_1.ViroBase {
         return await react_native_1.NativeModules.VRTARSceneModule.performARHitTestWithRay((0, react_native_1.findNodeHandle)(this), ray);
     };
     performARHitTestWithWorldPoints = async (origin, destination) => {
-        return await react_native_1.NativeModules.VRTARSceneModule.performARHitTestWithRay((0, react_native_1.findNodeHandle)(this), origin, destination);
+        return await react_native_1.NativeModules.VRTARSceneModule.performARHitTestWithWorldPoints((0, react_native_1.findNodeHandle)(this), origin, destination);
     };
     performARHitTestWithPosition = async (position) => {
         return await react_native_1.NativeModules.VRTARSceneModule.performARHitTestWithPosition((0, react_native_1.findNodeHandle)(this), position);
@@ -289,6 +292,15 @@ class ViroARScene extends ViroBase_1.ViroBase {
         return await ViroCameraModule.getCameraPosition((0, react_native_1.findNodeHandle)(this));
     };
     render() {
+        // The AR view managers are excluded from the visionOS renderer, so ViroARScene has no
+        // native half there and mounting it would crash rather than render nothing.
+        if (ViroPlatform_1.isVisionOS) {
+            (0, ViroUnsupported_1.warnUnsupported)("ViroARScene", "Apple Vision Pro", "Use ViroScene instead: visionOS composes the passthrough world itself.");
+            // Tells an enclosing ViroXRSceneNavigator not to open the ImmersiveSpace. It renders before
+            // this and reads the answer in its mount effect, which runs after.
+            (0, ViroImmersiveSpaceGate_1.markARSceneRoot)();
+            return null;
+        }
         // On Meta Quest, ViroARScene renders as a mixed-reality scene through the
         // OpenXR renderer (passthrough + XR_FB_scene plane anchors). No longer gated.
         // Uncomment this line to check for misnamed props
@@ -309,7 +321,7 @@ class ViroARScene extends ViroBase_1.ViroBase {
         // parse out displayPointCloud prop
         if (this.props.displayPointCloud) {
             displayPointCloud = true;
-            pointCloudImage = (0, resolveAssetSource_1.default)(this.props.displayPointCloud.imageSource);
+            pointCloudImage = (0, ViroAssetSource_1.resolveViroAssetSource)(this.props.displayPointCloud.imageSource);
             pointCloudScale = this.props.displayPointCloud.imageScale;
             pointCloudMaxPoints = this.props.displayPointCloud.maxPoints;
         }

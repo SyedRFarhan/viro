@@ -25,9 +25,13 @@ type Props = ViewProps & {
      */
     initialScene: {
         /**
-         * The React Class to render for this scene.
+         * The React component to render for this scene.
+         *
+         * Typed as a component, not as a `ViroScene` instance: at runtime this is mounted as
+         * `<Component />` (see `sceneClass.scene` below), exactly as ViroARSceneNavigator does.
+         * The old `ViroScene` annotation described a value this navigator never receives.
          */
-        scene: ViroScene;
+        scene: () => React.JSX.Element;
     };
     viroAppProps?: any;
     /**
@@ -58,6 +62,9 @@ export declare class ViroSceneNavigator extends React.Component<Props, State> {
         recenterTracking: () => void;
         project: (point: Viro3DPoint) => Promise<any>;
         unproject: (point: Viro3DPoint) => Promise<any>;
+        takeScreenshot: (_fileName: string, _saveToCameraRoll: boolean) => Promise<import("./Utilities/VRModuleOpenXR").ViroCaptureResult>;
+        startVideoRecording: (_fileName: string, _saveToCameraRoll: boolean, onError: (errorCode: number) => void) => void;
+        stopVideoRecording: () => Promise<import("./Utilities/VRModuleOpenXR").ViroCaptureResult>;
         viroAppProps: any;
     };
     /**

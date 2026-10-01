@@ -11,7 +11,7 @@
  */
 import * as React from "react";
 import { ViewProps } from "react-native";
-import { ViroProvider, ViroCloudAnchorStateChangeEvent, ViroFrameEvent, ViroRenderZoomChangedEvent } from "../Types/ViroEvents";
+import { ViroProvider, ViroFrameEvent, ViroRenderZoomChangedEvent } from "../Types/ViroEvents";
 import { ViroWorldMeshConfig, ViroWorldMeshStats } from "../Types/ViroWorldMesh";
 import { ViroARSceneNavigatorHandle, ViroWorldMappingStatusChangedEvent } from "../Types/ViroWorldMap";
 /**
@@ -123,6 +123,12 @@ export declare const ViroARSceneNavigator: React.ForwardRefExoticComponent<ViewP
      * is rendered. Pass `null` to render nothing.
      */
     questFallback?: React.ReactNode;
+    /**
+     * Optional fallback rendered when this navigator is mounted on Apple Vision Pro, where the AR
+     * subsystem is not part of the visionOS renderer. When omitted, a default message view is
+     * rendered. Pass `null` to render nothing.
+     */
+    visionOSFallback?: React.ReactNode;
     autofocus?: boolean;
     /**
      * iOS only props! Note: these props may change as the underlying platforms coalesce in features.
@@ -290,11 +296,6 @@ export declare const ViroARSceneNavigator: React.ForwardRefExoticComponent<ViewP
      */
     provider?: ViroProvider;
     /**
-     * Callback fired when a cloud anchor state changes.
-     * This includes progress updates during hosting/resolving operations.
-     */
-    onCloudAnchorStateChange?: (event: ViroCloudAnchorStateChangeEvent) => void;
-    /**
      * [iOS Only] On-demand monocular depth for `resolveDetections`.
      *
      * When true the session preloads the bundled depth model (without
@@ -339,8 +340,16 @@ export declare const ViroARSceneNavigator: React.ForwardRefExoticComponent<ViewP
      */
     worldMeshConfig?: ViroWorldMeshConfig;
     /**
-     * Callback fired when the world mesh is updated.
-     * Provides statistics about the current mesh state.
+     * Statistics about the world mesh, delivered on every update.
+     *
+     * @deprecated This event has never fired, and does not fire in 3.0.0. `VROARScene` calls its
+     * delegate on every mesh update, but neither the iOS nor the Android bridge forwards that call,
+     * so nothing reaches JS. Poll {@link ViroARSceneNavigatorMethods.getWorldMeshStats} instead — it
+     * returns the same numbers plus whether capture is on at all.
+     *
+     * It is kept here rather than deleted so existing code keeps compiling, and marked so that no
+     * new code is written against it. Wiring it is tracked for a later release, and will also decide
+     * where it belongs: the renderer emits it from the scene, while this prop sits on the navigator.
      */
     onWorldMeshUpdated?: (stats: ViroWorldMeshStats) => void;
     /**

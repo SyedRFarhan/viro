@@ -41,21 +41,28 @@ const ViroARScene_1 = require("../AR/ViroARScene");
 const ViroScene_1 = require("../ViroScene");
 const ViroXRSceneNavigator_1 = require("../ViroXRSceneNavigator");
 const ViroPlatform_1 = require("../Utilities/ViroPlatform");
+const VRQuestNavigatorBridge_1 = require("../Utilities/VRQuestNavigatorBridge");
 const StudioRecordingIndicator_1 = require("./StudioRecordingIndicator");
 const StudioPlacementIndicator_1 = require("./StudioPlacementIndicator");
+const StudioColocationIndicator_1 = require("./StudioColocationIndicator");
 const placementBannerStore_1 = require("./domain/placementBannerStore");
+const colocationStore_1 = require("./domain/colocationStore");
+const controller_1 = require("./colocation/controller");
 const animationRegistry_1 = require("./domain/animationRegistry");
 const studioMaterials_1 = require("./domain/studioMaterials");
 const variableStore_1 = require("./domain/variableStore");
 const placementStore_1 = require("./domain/placementStore");
+const studioApiError_1 = require("./domain/studioApiError");
 const StudioARScene_1 = require("./StudioARScene");
 const StudioSceneErrorBoundary_1 = require("./StudioSceneErrorBoundary");
 const VRTStudioModule_1 = require("./VRTStudioModule");
+// Tone mapping off here too, or the camera feed takes the default Hable curve for
+// the moment a scene is loading and then snaps when the authored scene mounts.
 function LoadingARScene() {
-    return <ViroARScene_1.ViroARScene />;
+    return <ViroARScene_1.ViroARScene toneMappingEnabled={false}/>;
 }
 function LoadingVRScene() {
-    return <ViroScene_1.ViroScene />;
+    return <ViroScene_1.ViroScene toneMappingEnabled={false}/>;
 }
 function mapOcclusionMode(dbValue) {
     switch (dbValue) {
@@ -96,8 +103,17 @@ const styles = react_native_1.StyleSheet.create({
         alignItems: "center",
         paddingHorizontal: 24,
     },
+    colocationOverlay: {
+        position: "absolute",
+        left: 0,
+        right: 0,
+        alignItems: "center",
+        paddingHorizontal: 24,
+    },
 });
 const PLACEMENT_BANNER_TOP = react_native_1.Platform.OS === "android" ? (react_native_1.StatusBar.currentHeight ?? 24) + 12 : 64;
+// Bottom-centre, clear of the top pills; approximate, like the top insets.
+const COLOCATION_INDICATOR_BOTTOM = react_native_1.Platform.OS === "android" ? 24 : 40;
 /**
  * Mobile AR placement layer: a full-screen tap catcher shown while a tap-to-place
  * asset is awaiting placement. Each tap hit-tests a real surface (via the scene's
@@ -160,10 +176,24 @@ const StudioPlacementOverlay = ({ store, apiRef, getName }) => {
  * ready. This means VRActivity always launches with the actual content scene
  * as its initial scene, avoiding the LoadingVRScene → replace timing race.
  */
-exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavigator({ sceneId, worldAlignment = "Gravity", autofocus = true, style, onSceneReady, onError, onSceneChange, onExitViro, onSceneLoaded, onPlaneDetected, onPlaneSelected, noAssetsMessage, loadingView, renderError, recordingIndicator = true, placementIndicator = true, }, ref) {
+exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavigator({ sceneId, worldAlignment = "Gravity", autofocus = true, style, onSceneReady, onError, onSceneChange, onExitViro, onSceneLoaded, onPlaneDetected, onPlaneSelected, noAssetsMessage, loadingView, renderError, recordingIndicator = true, placementIndicator = true, colocation, colocationIndicator = true, onColocationStateChange, onColocationRoom, }, ref) {
     const navigatorRef = (0, react_1.useRef)(null);
     const loadedSceneIdRef = (0, react_1.useRef)(null);
     const [isSceneReady, setIsSceneReady] = (0, react_1.useState)(false);
+    // A failed load has to be state, not just an onError callback: the loading
+    // overlay is gated on isSceneReady, which never flips when the load throws,
+    // so without this the host is left showing its loadingView forever.
+    const [loadError, setLoadError] = (0, react_1.useState)(null);
+    const [loadAttempt, setLoadAttempt] = (0, react_1.useState)(0);
+    // Deliberately does not clear loadedSceneIdRef: it is only assigned after a
+    // successful parse, so it is already null on the path that can fail. Leaving
+    // it means a retry after a scene did load is a no-op rather than a second
+    // push of the same scene onto the navigator.
+    const retryLoad = (0, react_1.useCallback)(() => {
+        setLoadError(null);
+        setIsSceneReady(false);
+        setLoadAttempt((attempt) => attempt + 1);
+    }, []);
     // Session-scoped variable store: outlives every scene push, resets when the
     // navigator (= the AR/VR session) unmounts.
     const variableStoreRef = (0, react_1.useRef)(null);
@@ -187,6 +217,60 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
     const placementApiRef = (0, react_1.useRef)(null);
     const placementNamesRef = (0, react_1.useRef)(new Map());
     const getPlacementName = (0, react_1.useCallback)((assetId) => placementNamesRef.current.get(assetId) ?? null, []);
+    const rememberPlacementNames = (0, react_1.useCallback)((sceneData) => {
+        placementNamesRef.current = new Map(sceneData.assets
+            .filter((a) => (0, placementStore_1.isTapToPlaceAsset)(a))
+            .map((a) => [a.id, a.name ?? ""]));
+    }, []);
+    const onColocationStateChangeRef = (0, react_1.useRef)(onColocationStateChange);
+    const onColocationRoomRef = (0, react_1.useRef)(onColocationRoom);
+    onColocationStateChangeRef.current = onColocationStateChange;
+    onColocationRoomRef.current = onColocationRoom;
+    // One controller for the navigator's lifetime, handed to every scene like
+    // the variable store, so a session survives scene pushes. The AR session
+    // persists across a push too, so nothing re-resolves on NAVIGATE.
+    const colocationRef = (0, react_1.useRef)(null);
+    // This navigator's token in the module-level store, which another mounted
+    // navigator may be writing too.
+    const [colocationStoreOwner] = (0, react_1.useState)(() => ({}));
+    if (colocationRef.current === null) {
+        const controller = new controller_1.StudioColocationController();
+        controller.setNavigatorAccessor(() => navigatorRef.current?.arSceneNavigator);
+        controller.onStateChange = (state) => {
+            colocationStore_1.studioColocationStore.set(state, colocationStoreOwner);
+            onColocationStateChangeRef.current?.(state);
+        };
+        controller.onRoom = (room) => onColocationRoomRef.current?.(room);
+        controller.onOriginPrompt = (prompt) => colocationStore_1.studioColocationStore.setOriginPrompt(prompt, colocationStoreOwner);
+        colocationRef.current = controller;
+    }
+    (0, react_1.useEffect)(() => {
+        const controller = colocationRef.current;
+        colocationStore_1.studioColocationStore.setFinishScanHandler(() => controller?.finishScan() ?? false, colocationStoreOwner);
+        return () => {
+            controller?.dispose();
+            colocationStore_1.studioColocationStore.reset(colocationStoreOwner);
+        };
+    }, [colocationStoreOwner]);
+    (0, react_1.useEffect)(() => {
+        colocationStore_1.studioColocationStore.setBuiltInIndicatorShown(colocationIndicator, colocationStoreOwner);
+    }, [colocationIndicator, colocationStoreOwner]);
+    (0, react_1.useEffect)(() => {
+        colocationRef.current?.request(colocation ?? null, {
+            restartFailed: false,
+        });
+    }, [colocation]);
+    // The tap-to-place overlay would catch taps for content that is withheld
+    // while a shared session is set up.
+    const [colocationPending, setColocationPending] = (0, react_1.useState)(false);
+    (0, react_1.useEffect)(() => {
+        const controller = colocationRef.current;
+        if (!controller)
+            return;
+        const update = () => setColocationPending(controller.getFrame().phase === "pending");
+        update();
+        return controller.subscribe(update);
+    }, []);
     const onSceneReadyRef = (0, react_1.useRef)(onSceneReady);
     const onErrorRef = (0, react_1.useRef)(onError);
     const onSceneChangeRef = (0, react_1.useRef)(onSceneChange);
@@ -201,12 +285,51 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
     onPlaneDetectedRef.current = onPlaneDetected;
     onPlaneSelectedRef.current = onPlaneSelected;
     noAssetsMessageRef.current = noAssetsMessage;
+    // VRActivity is a separate React root — its own error boundary
+    // (ViroQuestEntryPoint) can't reach this component's onError prop directly,
+    // so it relays crashes through VRQuestNavigatorBridge instead. Forwarding
+    // here means a host's existing onError → Sentry wiring for phone-AR errors
+    // picks up Quest scene crashes too, with no changes needed on the host side.
+    React.useEffect(() => VRQuestNavigatorBridge_1.VRQuestNavigatorBridge.onQuestError((error) => onErrorRef.current?.(error)), []);
     // Stable so passProps stays referentially steady across renders. Idempotent,
     // so StrictMode's dev double-invoke of StudioARScene's onReady effect is safe.
     const handleSceneReady = (0, react_1.useCallback)(() => {
         setIsSceneReady(true);
         onSceneReadyRef.current?.();
     }, []);
+    // What every scene the navigator pushes is given. The first-scene callbacks
+    // reach the initial scene alone, as their props say.
+    const sceneEntry = (0, react_1.useCallback)((sceneData, initial, skipOnLoadFunction = false) => ({
+        scene: StudioARScene_1.StudioARScene,
+        passProps: {
+            sceneData,
+            ...(initial
+                ? {
+                    onReady: handleSceneReady,
+                    onPlaneDetected: onPlaneDetectedRef.current,
+                    onPlaneSelected: onPlaneSelectedRef.current,
+                }
+                : {}),
+            onSceneChange: onSceneChangeRef.current,
+            noAssetsMessage: noAssetsMessageRef.current,
+            variableStore: variableStoreRef.current,
+            placementStore: placementStoreRef.current,
+            placementApiRef,
+            colocation: colocationRef.current,
+            ...(skipOnLoadFunction ? { skipOnLoadFunction } : {}),
+        },
+    }), [handleSceneReady]);
+    // A shared session navigates through here, on the device that ran the
+    // NAVIGATE and on every device that follows it.
+    (0, react_1.useEffect)(() => {
+        const controller = colocationRef.current;
+        controller?.setScenePusher((sceneData, { skipOnLoadFunction }) => {
+            rememberPlacementNames(sceneData);
+            navigatorRef.current?.arSceneNavigator?.push(sceneEntry(sceneData, false, skipOnLoadFunction));
+            onSceneChangeRef.current?.(sceneData.scene.id, sceneData.scene.name ?? sceneData.scene.id);
+        });
+        return () => controller?.setScenePusher(null);
+    }, [sceneEntry, rememberPlacementNames]);
     // On Quest: holds the resolved scene entry. ViroXRSceneNavigator is not
     // rendered until this is non-null, so VRActivity always launches into content.
     const [vrSceneEntry, setVrSceneEntry] = (0, react_1.useState)(null);
@@ -217,20 +340,25 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
     (0, react_1.useImperativeHandle)(ref, () => ({
         takeScreenshot: (fileName, saveToCameraRoll) => {
             // On AR the handle is the ViroARSceneNavigator instance (has
-            // arSceneNavigator.takeScreenshot); on Quest it's a bridge without it.
+            // arSceneNavigator.takeScreenshot); on Quest it's the XR navigator's
+            // bridge, which forwards it to VRModuleOpenXR.
             const nav = navigatorRef.current?.arSceneNavigator;
             if (typeof nav?.takeScreenshot !== "function") {
                 return Promise.resolve({ success: false });
             }
             return nav.takeScreenshot(fileName, saveToCameraRoll);
         },
+        leaveColocation: () => colocationRef.current?.leave(),
+        retryColocation: () => colocationRef.current?.retry() ?? false,
+        getColocationRoom: () => colocationRef.current?.getRoom() ?? null,
+        finishColocationScan: () => colocationRef.current?.finishScan() ?? false,
     }), []);
     const resolveSceneId = (0, react_1.useCallback)(async () => {
         if (sceneId)
             return sceneId;
         const projectResult = await VRTStudioModule_1.VRTStudioModule.rvGetProject();
         if (!projectResult.success) {
-            throw new Error(projectResult.error ?? "rvGetProject failed");
+            throw (0, studioApiError_1.studioApiError)("rvGetProject", projectResult.error);
         }
         if (typeof projectResult.data !== "string") {
             throw new Error("rvGetProject returned no data");
@@ -242,7 +370,11 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
         if (project.scenes.length > 0) {
             return project.scenes[0].id;
         }
-        throw new Error(`Project ${project.id} has no scenes`);
+        // Id on a field, not in the message: interpolated it would open a new
+        // group per project in the host's error reporter.
+        throw Object.assign(new Error("Project has no scenes"), {
+            projectId: project.id,
+        });
     }, [sceneId]);
     const loadScene = (0, react_1.useCallback)(async (isCancelled) => {
         await new Promise((resolve) => requestAnimationFrame(() => resolve()));
@@ -257,7 +389,7 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
         if (isCancelled())
             return;
         if (!result.success) {
-            throw new Error(result.error ?? "rvGetScene failed");
+            throw (0, studioApiError_1.studioApiError)("rvGetScene", result.error);
         }
         if (typeof result.data !== "string") {
             throw new Error("rvGetScene returned no data");
@@ -267,9 +399,7 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
             return;
         loadedSceneIdRef.current = resolvedSceneId;
         // Names for the tap-to-place prompt (overlay reads this on placement).
-        placementNamesRef.current = new Map(sceneData.assets
-            .filter((a) => a.tap_to_place)
-            .map((a) => [a.id, a.name ?? ""]));
+        rememberPlacementNames(sceneData);
         const triggerImageCount = sceneData.assets.filter((a) => !!a.trigger_image_url).length;
         setNumberOfTrackedImages(triggerImageCount > 0 ? Math.min(triggerImageCount, 5) : undefined);
         setOcclusionMode(mapOcclusionMode(sceneData.project?.occlusion_mode));
@@ -277,34 +407,24 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
         // On Quest, pre-register animations and materials before VRActivity
         // launches so the native registrations land before any Viro component
         // mounts; otherwise registerAnimations/createMaterials races the Fabric
-        // commit that creates those components.
-        if (ViroPlatform_1.isQuest) {
+        // commit that creates those components. visionOS is the same shape of
+        // problem: the ImmersiveSpace renderer starts outside this commit.
+        if (ViroPlatform_1.isQuest || ViroPlatform_1.isVisionOS) {
             (0, animationRegistry_1.registerSceneAnimations)(sceneData.animations);
             (0, studioMaterials_1.registerStudioMaterialsForAssets)(sceneData.assets);
         }
-        const entry = {
-            scene: StudioARScene_1.StudioARScene,
-            passProps: {
-                sceneData,
-                onReady: handleSceneReady,
-                onSceneChange: onSceneChangeRef.current,
-                onPlaneDetected: onPlaneDetectedRef.current,
-                onPlaneSelected: onPlaneSelectedRef.current,
-                noAssetsMessage: noAssetsMessageRef.current,
-                variableStore: variableStoreRef.current,
-                placementStore: placementStoreRef.current,
-                placementApiRef,
-            },
-        };
-        if (ViroPlatform_1.isQuest) {
+        const entry = sceneEntry(sceneData, true);
+        if (ViroPlatform_1.isQuest || ViroPlatform_1.isVisionOS) {
             // Setting vrSceneEntry mounts ViroXRSceneNavigator with StudioARScene as
-            // vrInitialScene, so VRActivity launches straight into content.
+            // vrInitialScene, so VRActivity launches straight into content. visionOS reads the
+            // same prop — its ImmersiveSpace cannot host a ViroARScene either — so it takes this
+            // path rather than pushing onto a navigator that starts on the loading scene.
             setVrSceneEntry(entry);
         }
         else {
             navigatorRef.current?.arSceneNavigator?.push(entry);
         }
-    }, [resolveSceneId, handleSceneReady]);
+    }, [resolveSceneId, sceneEntry, rememberPlacementNames]);
     (0, react_1.useEffect)(() => {
         let cancelled = false;
         const isCancelled = () => cancelled;
@@ -312,6 +432,7 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
             if (cancelled)
                 return;
             const err = e instanceof Error ? e : new Error(String(e));
+            setLoadError(err);
             const handler = onErrorRef.current;
             if (handler)
                 handler(err);
@@ -321,27 +442,75 @@ exports.StudioSceneNavigator = (0, react_1.forwardRef)(function StudioSceneNavig
         return () => {
             cancelled = true;
         };
-    }, [sceneId, loadScene]);
-    // Quest has no camera passthrough, so during load it always needs something
-    // on screen: the caller's loadingView, else a built-in spinner. (AR shows the
-    // live camera, so its overlay stays opt-in.)
-    if (ViroPlatform_1.isQuest && !vrSceneEntry) {
+        // loadAttempt is the retry trigger: loadScene is stable within a mount, so
+        // bumping it is what re-runs the fetch without remounting the AR session.
+    }, [sceneId, loadScene, loadAttempt]);
+    // Falls back to loadingView when the host passes no renderError, so callers
+    // that never opted in keep exactly their previous behaviour.
+    const loadErrorView = loadError ? renderError?.(loadError, retryLoad) : null;
+    const overlay = isSceneReady ? null : (loadErrorView ?? loadingView ?? null);
+    // Before vrSceneEntry resolves, VRActivity hasn't been launched yet (Quest)
+    // or the ImmersiveSpace hasn't opened yet (visionOS), so this window has
+    // nothing of its own to show — it always needs something on screen: the
+    // caller's loadingView, else a built-in spinner. (Phone AR shows the live
+    // camera during load, so its overlay stays opt-in.) This branch sits above
+    // the error boundary, which is why it has to handle loadError itself.
+    // (Quest 3/3S do have colour passthrough once the scene mounts — this branch
+    // is about the pre-launch panel window, not about passthrough support.)
+    //
+    // visionOS needs the same treatment for a different reason: its passthrough lives in
+    // the ImmersiveSpace, not in this window, so the window would otherwise sit blank
+    // while the scene loads.
+    if ((ViroPlatform_1.isQuest || ViroPlatform_1.isVisionOS) && !vrSceneEntry) {
         return (<react_native_1.View style={styles.loader}>
-        {loadingView ?? <react_native_1.ActivityIndicator size="large" color="#ffffff"/>}
+        {overlay ?? <react_native_1.ActivityIndicator size="large" color="#ffffff"/>}
       </react_native_1.View>);
     }
     return (<StudioSceneErrorBoundary_1.StudioSceneErrorBoundary sceneId={sceneId} onError={onError} renderError={renderError}>
       <react_native_1.View style={style ?? react_native_1.StyleSheet.absoluteFill}>
-        <ViroXRSceneNavigator_1.ViroXRSceneNavigator ref={navigatorRef} arInitialScene={{ scene: LoadingARScene }} vrInitialScene={vrSceneEntry ?? { scene: LoadingVRScene }} worldAlignment={worldAlignment} autofocus={autofocus} numberOfTrackedImages={numberOfTrackedImages} occlusionMode={occlusionMode} onExitViro={onExitViro} style={react_native_1.StyleSheet.absoluteFill}/>
+        <ViroXRSceneNavigator_1.ViroXRSceneNavigator ref={navigatorRef} arInitialScene={{ scene: LoadingARScene }} vrInitialScene={vrSceneEntry ?? { scene: LoadingVRScene }} worldAlignment={worldAlignment} autofocus={autofocus} numberOfTrackedImages={numberOfTrackedImages} occlusionMode={occlusionMode} 
+    // Bloom defaults on natively and the editor does not preview it, so a
+    // bright material glows on the phone and nowhere else.
+    //
+    // HDR stays ON even though its default tone curve is the other half of
+    // that problem, because PBR rides on it: VROChoreographer::isPBREnabled
+    // is `_hdrEnabled && _pbrEnabled`, and the whole PBR branch of
+    // VROShaderFactory goes with it, so roughness, metalness and the ambient
+    // occlusion map are read by nothing and a PBR material falls back to
+    // Blinn. The tone curve is switched off per scene instead, which is what
+    // `toneMappingEnabled` on StudioARScene does. Passed explicitly rather
+    // than left to the native default, so this cannot be switched off again
+    // without meeting the reason it is on.
+    //
+    // Off on Quest, and only there: the HDR composite occludes the
+    // passthrough layer on that OpenXR compositor, so the room disappears
+    // behind the scene. PBR on Quest goes with it, which is the trade — a
+    // headset that shows nothing of the room is the worse of the two.
+    hdrEnabled={!ViroPlatform_1.isQuest} bloomEnabled={false} onExitViro={onExitViro} 
+    // Quest-only (no-op on phones). Quest mounts a ViroScene root rather
+    // than ViroARScene outside a shared session (see StudioARScene for
+    // why), and a virtual root turns none of this on by itself, so both
+    // are asked for outright.
+    // They reach VRActivity through the navigator bridge and do not depend
+    // on which root the scene uses.
+    passthroughEnabled={ViroPlatform_1.isQuest ? true : undefined} handTrackingEnabled={ViroPlatform_1.isQuest ? true : undefined} style={react_native_1.StyleSheet.absoluteFill}/>
         {/* Absolutely filled so the overlay covers the navigator instead of
-            taking flow space beneath it. */}
-        {!isSceneReady && loadingView && (<react_native_1.View style={react_native_1.StyleSheet.absoluteFill}>{loadingView}</react_native_1.View>)}
+            taking flow space beneath it. Swapping the overlay's content, rather
+            than replacing this subtree, keeps the AR session and its camera
+            alive while the error shows, so a retry costs no session restart. */}
+        {overlay && <react_native_1.View style={react_native_1.StyleSheet.absoluteFill}>{overlay}</react_native_1.View>}
         {recordingIndicator && (<react_native_1.View pointerEvents="box-none" style={[styles.recordingOverlay, { top: DEFAULT_RECORDING_TOP }]}>
             <StudioRecordingIndicator_1.StudioRecordingIndicator />
           </react_native_1.View>)}
-        {!ViroPlatform_1.isQuest && placementStoreRef.current && (<StudioPlacementOverlay store={placementStoreRef.current} apiRef={placementApiRef} getName={getPlacementName}/>)}
+        {!ViroPlatform_1.isQuest && placementStoreRef.current && !colocationPending && (<StudioPlacementOverlay store={placementStoreRef.current} apiRef={placementApiRef} getName={getPlacementName}/>)}
         {placementIndicator && (<react_native_1.View pointerEvents="none" style={[styles.placementBanner, { top: PLACEMENT_BANNER_TOP }]}>
             <StudioPlacementIndicator_1.StudioPlacementIndicator />
+          </react_native_1.View>)}
+        {colocationIndicator && (<react_native_1.View pointerEvents="box-none" style={[
+                styles.colocationOverlay,
+                { bottom: COLOCATION_INDICATOR_BOTTOM },
+            ]}>
+            <StudioColocationIndicator_1.StudioColocationIndicator />
           </react_native_1.View>)}
       </react_native_1.View>
     </StudioSceneErrorBoundary_1.StudioSceneErrorBoundary>);

@@ -10,6 +10,8 @@ const VRTStudioModule_1 = require("../VRTStudioModule");
 const apiRequestHelpers_1 = require("./apiRequestHelpers");
 const expressionEvaluator_1 = require("./expressionEvaluator");
 const recordingStore_1 = require("./recordingStore");
+const questAlertStore_1 = require("./questAlertStore");
+const studioApiError_1 = require("./studioApiError");
 const ANIMATION_CHAIN_MAX_DEPTH = 10;
 // The proxy enforces the authored timeout server-side; the client backstop
 // only covers an unreachable/unresponsive proxy.
@@ -223,7 +225,7 @@ function runSteps(steps, deps, onDone, onAbort) {
                         if (deps.isCancelled?.())
                             return;
                         advance();
-                    });
+                    }, deps.runtimeCtx.effectOrigin);
                     return;
                 }
                 // Loop PLAY / STOP / no manager: fire-and-forget through the dispatcher.
@@ -500,9 +502,11 @@ function executeFunctionWithRelations(fn, sceneNavigator, animations, onAnimatio
             runtimeCtx.navigate(nav.navigate_to);
             return;
         }
+        if (runtimeCtx?.colocation?.navigate(nav.navigate_to))
+            return;
         if (!sceneNavigator)
             return;
-        void navigateToScene(sceneNavigator, nav.navigate_to, animations, onSceneChange, runtimeCtx?.variableStore);
+        void navigateToScene(sceneNavigator, nav.navigate_to, animations, onSceneChange, runtimeCtx?.variableStore, runtimeCtx?.colocation);
     }
     else if (fn.function_type === "ALERT") {
         const alert = fn.scene_alert;
@@ -516,8 +520,10 @@ function executeFunctionWithRelations(fn, sceneNavigator, animations, onAnimatio
         const message = fill(alert.alert_message);
         if (ViroPlatform_1.isQuest) {
             // Alert.alert shows a 2D panel dialog — invisible in the VR compositor.
-            // Log it so it's not silently swallowed; in-scene VR alert UI is a TODO.
-            console.warn(`[Studio] Alert (Quest — not shown in VR): "${title}" — ${message}`);
+            // questAlertStore drives an in-scene head-locked panel instead (see
+            // StudioQuestAlertOverlay), dismissed by a controller click, same as
+            // tapping "OK" dismisses the native dialog on phones.
+            questAlertStore_1.questAlertStore.show(title, message);
             return;
         }
         react_native_1.Alert.alert(title || "Alert", message, [{ text: "OK", style: "default" }]);
@@ -613,10 +619,11 @@ function executeFunctionWithRelations(fn, sceneNavigator, animations, onAnimatio
                 volume: s.volume,
                 loop: s.loop,
                 stopOthers: s.stop_other_sounds,
-            });
+            }, undefined, runtimeCtx?.effectOrigin);
         }
         else {
-            manager.stop(s.audio_asset_id ?? null); // null = all sounds
+            // null = all sounds
+            manager.stop(s.audio_asset_id ?? null, runtimeCtx?.effectOrigin);
         }
     }
     else if (fn.function_type === "TAKE_PHOTO") {
@@ -700,7 +707,7 @@ function executeOnLoadFunction(functionId, functions, sceneNavigator, animations
  * The sceneNavigator object exposes rvGetScene as a method — no separate
  * API client needed here.
  */
-async function navigateToScene(sceneNavigator, targetSceneId, currentAnimations, onSceneChange, variableStore) {
+async function navigateToScene(sceneNavigator, targetSceneId, currentAnimations, onSceneChange, variableStore, colocation) {
     if (!sceneNavigator) {
         console.error("[Studio] SceneNavigator not available for navigation");
         react_native_1.Alert.alert("Navigation Error", "Unable to navigate to scene");
@@ -710,7 +717,7 @@ async function navigateToScene(sceneNavigator, targetSceneId, currentAnimations,
     try {
         const result = await VRTStudioModule_1.VRTStudioModule.rvGetScene(targetSceneId);
         if (!result?.success) {
-            throw new Error(result?.error ?? "rvGetScene failed");
+            throw (0, studioApiError_1.studioApiError)("rvGetScene", result?.error);
         }
         const sceneData = JSON.parse(result.data);
         // Lazy import to avoid circular dependency
@@ -723,6 +730,9 @@ async function navigateToScene(sceneNavigator, targetSceneId, currentAnimations,
                 // The session store rides along on every push so values survive scene
                 // transitions for the navigator's whole lifetime.
                 variableStore,
+                // So does the shared session: the AR session and its frame outlive a
+                // push, so the next scene renders in the same frame without a resolve.
+                colocation,
             },
         });
         onSceneChange?.(targetSceneId, sceneData.scene.name ?? targetSceneId);

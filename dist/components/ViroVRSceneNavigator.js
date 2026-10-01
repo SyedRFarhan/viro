@@ -47,6 +47,9 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.ViroVRSceneNavigator = void 0;
 const React = __importStar(require("react"));
 const react_native_1 = require("react-native");
+const ViroPlatform_1 = require("./Utilities/ViroPlatform");
+const ViroUnsupported_1 = require("./Utilities/ViroUnsupported");
+const VRModuleOpenXR_1 = require("./Utilities/VRModuleOpenXR");
 const ViroSceneNavigatorModule = react_native_1.NativeModules.VRTSceneNavigatorModule;
 const VRModuleOpenXR = react_native_1.NativeModules.VRModuleOpenXR;
 var mathRandomOffset = 0;
@@ -347,6 +350,32 @@ class ViroVRSceneNavigator extends React.Component {
     _unproject = async (point) => {
         return await ViroSceneNavigatorModule.unproject((0, react_native_1.findNodeHandle)(this), point);
     };
+    /**
+     * Takes a screenshot of the rendered scene, as ViroARSceneNavigator does.
+     *
+     * Meta Quest only: the left eye of the next frame, saved as `fileName`.jpg in
+     * app storage and also to the gallery when `saveToCameraRoll`. Resolves
+     * `{ success, url, errorCode }` and never rejects. Elsewhere it resolves with
+     * `RECORD_ERROR_UNSUPPORTED_PLATFORM`, and on Quest with
+     * `RECORD_ERROR_NOT_READY` until the XR session is rendering. A capture of a
+     * passthrough scene holds the virtual content only.
+     */
+    _takeScreenshot = async (fileName, saveToCameraRoll) => {
+        return await VRModuleOpenXR_1.VRCapture.takeScreenshot((0, react_native_1.findNodeHandle)(this), fileName, saveToCameraRoll);
+    };
+    /**
+     * Starts recording the rendered scene (left eye) and the microphone, as
+     * ViroARSceneNavigator does. Meta Quest only; `onError` receives a
+     * ViroRecordingErrorConstants code, `RECORD_ERROR_UNSUPPORTED_PLATFORM`
+     * elsewhere.
+     */
+    _startVideoRecording = (fileName, saveToCameraRoll, onError) => {
+        VRModuleOpenXR_1.VRCapture.startVideoRecording((0, react_native_1.findNodeHandle)(this), fileName, saveToCameraRoll, onError);
+    };
+    /** Stops the recording. Resolves `{ success, url, errorCode }`. */
+    _stopVideoRecording = async () => {
+        return await VRModuleOpenXR_1.VRCapture.stopVideoRecording((0, react_native_1.findNodeHandle)(this));
+    };
     _renderSceneStackItems() {
         let views = [];
         var i = 0;
@@ -369,9 +398,26 @@ class ViroVRSceneNavigator extends React.Component {
         project: this._project,
         unproject: this._unproject,
         recenterTracking: this._recenterTracking,
+        // Screen capture, with ViroARSceneNavigator's signatures and results, so a
+        // scene captures through `sceneNavigator` on any platform. Meta Quest only;
+        // elsewhere they report RECORD_ERROR_UNSUPPORTED_PLATFORM.
+        takeScreenshot: this._takeScreenshot,
+        startVideoRecording: this._startVideoRecording,
+        stopVideoRecording: this._stopVideoRecording,
         viroAppProps: {},
     };
     render() {
+        // ViroVRSceneNavigator's view manager is excluded from the visionOS renderer, so React has no view
+        // config for it and mounting fails with "View config not found". A message rather than
+        // null: this is the root of a screen, and a blank one says nothing about why.
+        if (ViroPlatform_1.isVisionOS) {
+            (0, ViroUnsupported_1.warnUnsupported)("ViroVRSceneNavigator", "Apple Vision Pro", "Use ViroXRSceneNavigator: visionOS is not a phone in a headset and has no stereo view to size.");
+            return (<react_native_1.View style={styles.viroVisionOSFallback}>
+          <react_native_1.Text style={styles.viroVisionOSFallbackText}>
+            ViroVRSceneNavigator is not supported on Apple Vision Pro.
+          </react_native_1.Text>
+        </react_native_1.View>);
+        }
         const items = this._renderSceneStackItems();
         // Uncomment this line to check for misnamed props
         //checkMisnamedProps("ViroVRSceneNavigator", this.props)
@@ -393,6 +439,18 @@ class ViroVRSceneNavigator extends React.Component {
 }
 exports.ViroVRSceneNavigator = ViroVRSceneNavigator;
 var styles = react_native_1.StyleSheet.create({
+    viroVisionOSFallback: {
+        flex: 1,
+        justifyContent: "center",
+        alignItems: "center",
+        backgroundColor: "#000",
+        padding: 24,
+    },
+    viroVisionOSFallbackText: {
+        color: "#fff",
+        fontSize: 16,
+        textAlign: "center",
+    },
     container: {
         flex: 1,
         justifyContent: "center",

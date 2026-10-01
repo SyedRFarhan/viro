@@ -36,11 +36,31 @@ typedef NS_ENUM(NSInteger, ViroConstraintType) {
   ViroConstraintTypeBillboard,
 };
 
+
+/*
+ RN 0.86's legacy interop can hand a view manager a nil subview. A child inserted in the
+ middle of a legacy parent waits in the parent's queue until the parent's next update. If
+ the child is unmounted first, its recycled view is nil by the time the queue runs, and
+ -[NSMutableArray insertObject:atIndex:] throws "object cannot be nil". Skip it instead:
+ the child is already gone.
+ */
+#define VRT_RETURN_IF_NIL_SUBVIEW(subview, index) \
+    if ((subview) == nil) { \
+        NSLog(@"[Viro] %@ ignored a nil subview inserted at index %ld", NSStringFromClass([self class]), (long)(index)); \
+        return; \
+    }
+
 @interface VRTView : UIView {
     @protected NSMutableArray *_childViews;
 }
 
-@property(nullable, nonatomic, weak) VRTView *superview;
+// NOT named `superview`. This is Viro's parent in the React element tree, which is a different
+// relationship from UIKit's view hierarchy — a VRTNode is a scene-graph node, not a subview of
+// anything. Declaring it as `superview` synthesised an override of -[UIView superview], so every
+// UIKit internal that asked a VRT view for its superview got Viro's answer. -removeFromSuperview
+// is one of those, and the guards written as `if (!self.superview) return;` before the real
+// removal then skipped it, leaving the view linked in UIKit while React believed it detached.
+@property(nullable, nonatomic, weak) VRTView *viroSuperview;
 @property (nonatomic, readonly, weak) RCTBridge *bridge;
 
 /*

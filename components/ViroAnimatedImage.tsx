@@ -15,7 +15,9 @@ import {
   requireNativeComponent,
 } from "react-native";
 // @ts-ignore
-import resolveAssetSource from "react-native/Libraries/Image/resolveAssetSource";
+// The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
+// see ViroAssetSource.ts for why, and what it falls back to.
+import { resolveViroAssetSource as resolveAssetSource } from "./Utilities/ViroAssetSource";
 import { ViroAnimation } from "./Animation/ViroAnimations";
 import { ViroCommonProps } from "./AR/ViroCommonProps";
 import { ViroStyle } from "./Styles/ViroStyle";
@@ -34,6 +36,8 @@ import {
 } from "./Types/ViroUtils";
 import { checkMisnamedProps } from "./Utilities/ViroProps";
 import { ViroBase } from "./ViroBase";
+import { isVisionOS } from "./Utilities/ViroPlatform";
+import { warnUnsupported } from "./Utilities/ViroUnsupported";
 
 type Props = ViroCommonProps & {
   source: ViroSource;
@@ -111,6 +115,12 @@ export class ViroAnimatedImage extends ViroBase<Props> {
   };
 
   render() {
+    // ViroAnimatedImage's view manager is excluded from the visionOS renderer, so React has no view
+    // config for it and mounting fails with "View config not found".
+    if (isVisionOS) {
+      warnUnsupported("ViroAnimatedImage", "Apple Vision Pro", "Animated images need the OpenGL texture path, which visionOS does not have.");
+      return null;
+    }
     checkMisnamedProps("ViroAnimatedImage", this.props);
     var defaultPlaceholder = require("./Resources/viro_blank.png");
     var imgsrc = resolveAssetSource(this.props.source);

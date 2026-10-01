@@ -55,6 +55,7 @@
 }
 
 - (void)insertReactSubview:(UIView *)subview atIndex:(NSInteger)atIndex {
+    VRT_RETURN_IF_NIL_SUBVIEW(subview, atIndex);
     // Subclasses must override to perform physical actions (i.e adding
     // nodes in the renderer), then invoke this
 
@@ -67,7 +68,7 @@
     }
 
     VRTView *view = (VRTView *)subview;
-    view.superview = self;
+    view.viroSuperview = self;
 
     /*
      If the scene has appeared, meaning the renderer is ready, then invoke
@@ -98,7 +99,7 @@
     if ([subview respondsToSelector:@selector(parentDidDisappear)]) {
         VRTView *view = (VRTView *)subview;
         [view parentDidDisappear];
-        view.superview = NULL;
+        view.viroSuperview = NULL;
     }
 
     [_childViews removeObject:subview];
@@ -196,14 +197,14 @@
     // Safely clear references before recycling
     @try {
         _scene = nullptr;
-        // Don't clear _childViews or _superview here as they might be needed
+        // Don't clear _childViews or _viroSuperview here as they might be needed
     } @catch (NSException *exception) {
         NSLog(@"VRTView: Error preparing for recycle: %@", exception.reason);
     }
 }
 
 -(void)dealloc {
-    _superview = nil;
+    _viroSuperview = nil;
     _childViews = nil;
     _scene = nullptr;
 }

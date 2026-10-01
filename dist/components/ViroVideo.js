@@ -32,9 +32,6 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ViroVideo = void 0;
 /**
@@ -48,9 +45,13 @@ exports.ViroVideo = void 0;
 const React = __importStar(require("react"));
 const react_native_1 = require("react-native");
 // @ts-ignore
-const resolveAssetSource_1 = __importDefault(require("react-native/Libraries/Image/resolveAssetSource"));
+// The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
+// see ViroAssetSource.ts for why, and what it falls back to.
+const ViroAssetSource_1 = require("./Utilities/ViroAssetSource");
 const ViroProps_1 = require("./Utilities/ViroProps");
 const ViroBase_1 = require("./ViroBase");
+const ViroPlatform_1 = require("./Utilities/ViroPlatform");
+const ViroUnsupported_1 = require("./Utilities/ViroUnsupported");
 class ViroVideo extends ViroBase_1.ViroBase {
     _onBufferStart = (event) => {
         this.props.onBufferStart && this.props.onBufferStart(event);
@@ -66,8 +67,14 @@ class ViroVideo extends ViroBase_1.ViroBase {
             this.props.onUpdateTime(event.nativeEvent.currentTime, event.nativeEvent.totalTime);
     };
     render() {
+        // ViroVideo's view manager is excluded from the visionOS renderer, so React has no view
+        // config for it and mounting fails with "View config not found".
+        if (ViroPlatform_1.isVisionOS) {
+            (0, ViroUnsupported_1.warnUnsupported)("ViroVideo", "Apple Vision Pro", "Video textures are not part of the visionOS renderer.");
+            return null;
+        }
         (0, ViroProps_1.checkMisnamedProps)("ViroVideo", this.props);
-        var source = (0, resolveAssetSource_1.default)(this.props.source);
+        var source = (0, ViroAssetSource_1.resolveViroAssetSource)(this.props.source);
         // Since materials and transformBehaviors can be either a string or an array, convert the string to a 1-element array.
         let materials = typeof this.props.materials === "string"
             ? new Array(this.props.materials)

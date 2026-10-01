@@ -43,16 +43,17 @@ var __importStar = (this && this.__importStar) || (function () {
         return result;
     };
 })();
-var __importDefault = (this && this.__importDefault) || function (mod) {
-    return (mod && mod.__esModule) ? mod : { "default": mod };
-};
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ViroSound = void 0;
 const React = __importStar(require("react"));
 const react_native_1 = require("react-native");
 // @ts-ignore
-const resolveAssetSource_1 = __importDefault(require("react-native/Libraries/Image/resolveAssetSource"));
+// The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
+// see ViroAssetSource.ts for why, and what it falls back to.
+const ViroAssetSource_1 = require("./Utilities/ViroAssetSource");
 const ViroProps_1 = require("./Utilities/ViroProps");
+const ViroPlatform_1 = require("./Utilities/ViroPlatform");
+const ViroUnsupported_1 = require("./Utilities/ViroUnsupported");
 const SoundModule = react_native_1.NativeModules.VRTSoundModule;
 /**
  * ViroSound is a component that plays a sound file.
@@ -82,10 +83,16 @@ class ViroSound extends React.Component {
         this._component?.setNativeProps(nativeProps);
     };
     render() {
+        // ViroSound's view manager is excluded from the visionOS renderer, so React has no view
+        // config for it and mounting fails with "View config not found".
+        if (ViroPlatform_1.isVisionOS) {
+            (0, ViroUnsupported_1.warnUnsupported)("ViroSound", "Apple Vision Pro", "Audio playback is not part of the visionOS renderer.");
+            return null;
+        }
         (0, ViroProps_1.checkMisnamedProps)("ViroSound", this.props);
         var soundSrc = this.props.source;
         if (typeof soundSrc === "number") {
-            soundSrc = (0, resolveAssetSource_1.default)(soundSrc);
+            soundSrc = (0, ViroAssetSource_1.resolveViroAssetSource)(soundSrc);
         }
         else if (typeof soundSrc === "string") {
             /**

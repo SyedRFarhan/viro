@@ -23,6 +23,7 @@ import {
   ViroWebRenderer,
   ViroArSession,
   ViroTrackingState,
+  TrackingReason,
   requestDeviceMotionPermission,
   type ViroHandle,
   type ViroWebRendererOptions,
@@ -36,6 +37,10 @@ import {
 } from "../Web/ViroWebContext";
 import type { ArPlaneAnchor } from "@reactvision/viro-web-renderer";
 import { resetMaterialCache } from "../Web/viroMaterialRegistry";
+import {
+  useViroRendererEffects,
+  type ViroRendererEffectProps,
+} from "../Web/useViroRendererEffects";
 
 /** AR capture/tuning knobs forwarded to the ViroArSession. */
 type ArOptions = Partial<
@@ -43,8 +48,12 @@ type ArOptions = Partial<
     ViroArSessionOptions,
     | "captureWidth"
     | "captureHeight"
+    | "feedWidth"
+    | "feedHeight"
+    | "poseSmoothing"
     | "facingMode"
     | "intrinsics"
+    | "intrinsicsSize"
     | "tuning"
     | "showCameraBackground"
     | "detectPlanes"
@@ -60,11 +69,14 @@ type Props = {
   /** WASM renderer asset-loading options (bundler/ESM). See Viro3DSceneNavigator.web. */
   webRendererOptions?: Omit<ViroWebRendererOptions, "canvas">;
   /**
-   * URL to the tracking engine's glue (tinyvio-slam.js). Injected as a <script>; the build
-   * exposes a global `SlamModule` factory. Ignored if `loadSlam` is provided.
+   * URL to the tracking engine's glue (tinyvio-slam.js), injected as a <script>.
+   *
+   * Optional. `@reactvision/viro-web-renderer` ships the engine, and that copy
+   * is used when neither this nor `loadSlam` is given. Set this only to serve a
+   * different build, or one hosted somewhere your bundler put it.
    */
   slamScriptUrl?: string;
-  /** Override how the slam-wasm factory is obtained (e.g. an ESM import()). */
+  /** Override how the tracking-engine factory is obtained (e.g. an ESM import()). */
   loadSlam?: ViroArSessionOptions["loadSlam"];
   /** Capture/tuning options for tracking. */
   arOptions?: ArOptions;
@@ -78,8 +90,15 @@ type Props = {
   onSessionReady?: (session: ViroArSession) => void;
   /** Overlay label for the start button. */
   startLabel?: string;
+  /**
+   * Called when AR cannot track for want of motion data: the viewer denied
+   * motion access (the session is then not started), or it was granted and no
+   * events arrive. The tracker needs gravity from the IMU before it can start,
+   * so without motion it never leaves "initializing".
+   */
+  onMotionUnavailable?: (reason: "denied" | "no-events") => void;
   [key: string]: any;
-};
+} & ViroRendererEffectProps;
 
 const containerStyle: React.CSSProperties = {
   position: "relative",
@@ -154,20 +173,34 @@ function loadSlamViaScript(url: string): Promise<SlamWasmFactory> {
   return slamScriptPromise;
 }
 
+/*
+ * A status readout, so it reports the state rather than guessing at a cause.
+ * Limited is not only a startup condition — ARKit and ARCore also report it for
+ * poor light or fast motion — so calling it "initializing" would be wrong every
+ * time it happens mid-session.
+ */
+const MOTION_DENIED =
+  "Motion access was denied. AR needs the motion sensors to track: allow " +
+  "Motion & Orientation Access for this site and try again.";
+const MOTION_MISSING = "No motion sensor data. AR can't start tracking on this device.";
+/** How long NoGravity may last before the tracker is taken to have no IMU. */
+const NO_MOTION_AFTER_MS = 3000;
+
 function trackingLabel(state: ViroTrackingState): string {
   switch (state) {
     case ViroTrackingState.Normal:
       return "Tracking";
     case ViroTrackingState.Limited:
-      return "Inicializando…";
+      return "Tracking limited";
     default:
-      return "Buscando tracking…";
+      return "No tracking";
   }
 }
 
 export function ViroARSceneNavigator(props: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [renderer, setRenderer] = useState<ViroWebRenderer | null>(null);
+  useViroRendererEffects(renderer, props);
   const [rootNode, setRootNode] = useState<ViroHandle>(0);
   const sessionRef = useRef<ViroArSession | null>(null);
 
@@ -175,6 +208,9 @@ export function ViroARSceneNavigator(props: Props) {
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [tracking, setTracking] = useState<ViroTrackingState>(ViroTrackingState.Unavailable);
+  const [motionMissing, setMotionMissing] = useState(false);
+  const noGravitySinceRef = useRef<number | null>(null);
+  const motionMissingRef = useRef(false);
   const [anchors, setAnchors] = useState<ArPlaneAnchor[]>([]);
 
   useEffect(() => {
@@ -195,7 +231,7 @@ export function ViroARSceneNavigator(props: Props) {
         setRenderer(created);
       } catch (err) {
         console.error("[Viro web AR] failed to initialize renderer:", err);
-        setError("No se pudo inicializar el renderer.");
+        setError("Could not initialize the renderer.");
       }
     })();
     return () => {
@@ -221,16 +257,12 @@ export function ViroARSceneNavigator(props: Props) {
     if (props.loadSlam) return props.loadSlam;
     const url = props.slamScriptUrl;
     if (url) return () => loadSlamViaScript(url);
-    // Fall back to a pre-loaded global (host injected the <script> itself).
-    return () => {
-      const factory = (globalThis as any).SlamModule as SlamWasmFactory | undefined;
-      if (!factory) {
-        throw new Error(
-          "slam-wasm not found: pass slamScriptUrl or loadSlam, or preload global SlamModule.",
-        );
-      }
-      return factory;
-    };
+    // Neither given: let the renderer load the engine it ships with. Returning
+    // undefined is what selects that path -- it is the default, not a failure.
+    // A host that injected the <script> itself is still served, because the
+    // bundled loader reuses an existing `SlamModule` global rather than
+    // fetching a second copy of a 265 KB module to arrive at the same object.
+    return undefined;
   }, [props.loadSlam, props.slamScriptUrl]);
 
   const startAR = useCallback(async () => {
@@ -242,13 +274,43 @@ export function ViroARSceneNavigator(props: Props) {
     // cannot use the answer.
     if (!props.arOptions?.playback) {
       // Request DeviceMotion permission from within this tap (required on iOS).
-      await requestDeviceMotionPermission();
+      // The answer used to be ignored: a denial started the session anyway,
+      // with no IMU, and the tracker then never left "initializing" while the
+      // screen said nothing about why. renderWhileLimited is the one caller
+      // that wants to go on regardless (a desktop preview has no IMU at all).
+      const motion = await requestDeviceMotionPermission();
+      if (!motion && !props.arOptions?.renderWhileLimited) {
+        setError(MOTION_DENIED);
+        setStarting(false);
+        props.onMotionUnavailable?.("denied");
+        return;
+      }
     }
+    noGravitySinceRef.current = null;
+    motionMissingRef.current = false;
+    setMotionMissing(false);
     const session = new ViroArSession({
       sceneApi: renderer.scene,
       loadSlam: resolveLoadSlam(),
       ...props.arOptions,
-      onStatus: (state) => setTracking(state),
+      onStatus: (state, _quality, detail) => {
+        setTracking(state);
+        // Granted is not the same as arriving: some browsers grant and then
+        // deliver nothing. NoGravity past a few seconds means no IMU at all.
+        if (detail?.reason === TrackingReason.NoGravity) {
+          const now = performance.now();
+          noGravitySinceRef.current ??= now;
+          if (!motionMissingRef.current && now - noGravitySinceRef.current > NO_MOTION_AFTER_MS) {
+            motionMissingRef.current = true;
+            setMotionMissing(true);
+            props.onMotionUnavailable?.("no-events");
+          }
+        } else if (noGravitySinceRef.current !== null) {
+          noGravitySinceRef.current = null;
+          motionMissingRef.current = false;
+          setMotionMissing(false);
+        }
+      },
       onAnchorsUpdated: (next) => setAnchors(next),
       onError: (err) => {
         console.error("[Viro web AR] session error:", err);
@@ -258,11 +320,29 @@ export function ViroARSceneNavigator(props: Props) {
       },
     });
     sessionRef.current = session;
-    await session.start();
+    // start() rejects when it cannot start, having already called onError with
+    // the reason. Swallow the rejection here rather than letting it escape an
+    // onClick handler, and above all do not fall through to setStarted(true):
+    // that used to run even on a denied camera, undoing the state onError had
+    // just set and leaving the UI claiming a session that does not exist.
+    try {
+      await session.start();
+    } catch {
+      sessionRef.current = null;
+      return;
+    }
     setStarted(true);
     setStarting(false);
     props.onSessionReady?.(session);
-  }, [renderer, starting, started, resolveLoadSlam, props.arOptions, props.onSessionReady]);
+  }, [
+    renderer,
+    starting,
+    started,
+    resolveLoadSlam,
+    props.arOptions,
+    props.onSessionReady,
+    props.onMotionUnavailable,
+  ]);
 
   // Replay starts on its own. The button exists to satisfy a browser that will
   // not open a camera without a gesture; there is no camera here, and a preview
@@ -304,18 +384,22 @@ export function ViroARSceneNavigator(props: Props) {
       ) : null}
 
       {started ? (
-        <div style={statusStyle}>{trackingLabel(tracking)}</div>
+        <div style={statusStyle}>
+          {motionMissing && !props.arOptions?.renderWhileLimited
+            ? MOTION_MISSING
+            : trackingLabel(tracking)}
+        </div>
       ) : (
         <div style={overlayStyle}>
           {error ? <div style={{ color: "#ff8080" }}>{error}</div> : null}
-          <div>{props.startLabel ?? "AR en la web · cámara + tracking"}</div>
+          <div>{props.startLabel ?? "AR needs access to your camera."}</div>
           <button
             type="button"
             style={buttonStyle}
             disabled={!renderer || starting}
             onClick={startAR}
           >
-            {starting ? "Iniciando…" : "Iniciar AR"}
+            {starting ? "Starting…" : "Start AR"}
           </button>
         </div>
       )}

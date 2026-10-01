@@ -15,7 +15,9 @@ import {
   requireNativeComponent,
 } from "react-native";
 // @ts-ignore
-import resolveAssetSource from "react-native/Libraries/Image/resolveAssetSource";
+// The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
+// see ViroAssetSource.ts for why, and what it falls back to.
+import { resolveViroAssetSource as resolveAssetSource } from "../Utilities/ViroAssetSource";
 import {
   ViroAmbientLightInfo,
   ViroAmbientLightUpdateEvent,
@@ -50,9 +52,15 @@ import { ViroCamera } from "../ViroCamera";
 import { ViroTrackingStateConstants } from "../ViroConstants";
 import { ViroCommonProps } from "./ViroCommonProps";
 import { ViroOrbitCamera } from "components/ViroOrbitCamera";
-import { isQuest } from "../Utilities/ViroPlatform";
+import { isQuest, isVisionOS } from "../Utilities/ViroPlatform";
+import { warnUnsupported } from "../Utilities/ViroUnsupported";
+import { markARSceneRoot } from "../VisionOS/ViroImmersiveSpaceGate";
+import { withMissingModuleFallback } from "../Utilities/ViroNativeModule";
 
-const ViroCameraModule = NativeModules.ViroCameraModule;
+const ViroCameraModule = withMissingModuleFallback(
+  NativeModules.ViroCameraModule,
+  "ViroCameraModule"
+);
 
 type Props = ViroCommonProps & {
   displayPointCloud?: {
@@ -86,6 +94,17 @@ type Props = ViroCommonProps & {
   soundRoom?: ViroSoundRoom;
   physicsWorld?: ViroPhysicsWorld;
   postProcessEffects?: string[];
+  /**
+   * Turns this scene's tone mapping pass on or off. It is on by default, applying
+   * a Hable luminance-only curve that renders pure white at about 0.77 and makes
+   * bright materials glow. Off passes colour through untouched.
+   *
+   * Prefer this over `hdrEnabled={false}` on the navigator when the goal is only
+   * an untouched tone curve: PBR requires HDR, so switching HDR off drops every
+   * PBR material back to Blinn and silently discards roughness, metalness and the
+   * ambient occlusion map.
+   */
+  toneMappingEnabled?: boolean;
 
   /**
    * ##### DEPRECATION WARNING - this prop may be removed in future releases #####
@@ -317,7 +336,7 @@ export class ViroARScene extends ViroBase<Props> {
     origin: Viro3DPoint,
     destination: Viro3DPoint
   ) => {
-    return await NativeModules.VRTARSceneModule.performARHitTestWithRay(
+    return await NativeModules.VRTARSceneModule.performARHitTestWithWorldPoints(
       findNodeHandle(this),
       origin,
       destination
@@ -429,6 +448,19 @@ export class ViroARScene extends ViroBase<Props> {
   };
 
   render() {
+    // The AR view managers are excluded from the visionOS renderer, so ViroARScene has no
+    // native half there and mounting it would crash rather than render nothing.
+    if (isVisionOS) {
+      warnUnsupported(
+        "ViroARScene",
+        "Apple Vision Pro",
+        "Use ViroScene instead: visionOS composes the passthrough world itself."
+      );
+      // Tells an enclosing ViroXRSceneNavigator not to open the ImmersiveSpace. It renders before
+      // this and reads the answer in its mount effect, which runs after.
+      markARSceneRoot();
+      return null;
+    }
     // On Meta Quest, ViroARScene renders as a mixed-reality scene through the
     // OpenXR renderer (passthrough + XR_FB_scene plane anchors). No longer gated.
     // Uncomment this line to check for misnamed props

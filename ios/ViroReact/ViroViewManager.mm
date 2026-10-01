@@ -36,6 +36,7 @@
 #import "VRTView.h"
 #import "VRTShadowView.h"
 #import "VRTNode.h"
+#import "VRTFabricCrashFix.h"
 
 // Inline Fabric crash fix implementation
 @interface ViroCrashFix : NSObject
@@ -73,17 +74,22 @@
         if (!self) {
             return;
         }
-        
-        // Clear pointer interactions that cause the crash
-        if ([self respondsToSelector:@selector(interactions)]) {
-            @try {
-                self.interactions = @[];
-            } @catch (NSException *exception) {
-                // Only log errors for debugging
-                NSLog(@"VRT: Error clearing interactions: %@", exception.reason);
+
+        // Same reasoning as VRTFabricCrashFix: this swizzles UIView itself, so it must leave
+        // Apple's own views untouched.
+        if (!VRTIsAppleOwnedClass([self class])) {
+            // Clear pointer interactions that cause the crash
+            if ([self respondsToSelector:@selector(interactions)]) {
+                @try {
+                    self.interactions = @[];
+                } @catch (NSException *exception) {
+                    // Only log errors for debugging
+                    NSLog(@"VRT: Error clearing interactions: %@", exception.reason);
+                }
             }
         }
-        
+
+        // Load-bearing, as in VRTFabricCrashFix: see issue #324.
         if (!self.superview) {
             return; // Already removed
         }
@@ -257,5 +263,67 @@ RCT_EXPORT_SHADOW_PROPERTY(overflow, YGOverflow)
 RCT_EXPORT_SHADOW_PROPERTY(onLayout, BOOL)
 
 RCT_EXPORT_SHADOW_PROPERTY(direction, NSNumberArray)
+
+#pragma mark - Reconciler-free transform commands
+
+/*
+ These back ViroGameLoopUtils. They exist so a per-frame transform update does
+ not have to go through setState and the reconciler: the setters below write
+ straight to the VRONode.
+
+ They live on ViroViewManager rather than on each node manager because every
+ node manager inherits from it, and RCTModuleData walks the class hierarchy when
+ it collects exported methods.
+ */
+
+static void VRTDispatchNodeCommand(RCTBridge *bridge, NSNumber *reactTag, NSString *name,
+                                   void (^apply)(VRTNode *node)) {
+    [bridge.uiManager addUIBlock:^(__unused RCTUIManager *uiManager,
+                                   NSDictionary<NSNumber *, UIView *> *viewRegistry) {
+        UIView *view = viewRegistry[reactTag];
+        if (![view isKindOfClass:[VRTNode class]]) {
+            RCTLogError(@"%@ expects a Viro node, got: %@", name, view);
+            return;
+        }
+        apply((VRTNode *)view);
+    }];
+}
+
+// The command args arrive flattened ([x, y, z]), matching ViroGameLoopUtils.ts and
+// VRTNodeManager on Android. The interop layer prepends the react tag, so each method
+// takes the tag plus three numbers. Keep these three in step with both of those.
+RCT_EXPORT_METHOD(setPosition:(nonnull NSNumber *)reactTag
+                            x:(nonnull NSNumber *)x
+                            y:(nonnull NSNumber *)y
+                            z:(nonnull NSNumber *)z)
+{
+    NSArray<NSNumber *> *position = @[x, y, z];
+    VRTDispatchNodeCommand(self.bridge, reactTag, @"setPosition", ^(VRTNode *node) {
+        node.position = position;
+    });
+}
+
+// Euler degrees, matching the rotation prop.
+RCT_EXPORT_METHOD(setRotationEuler:(nonnull NSNumber *)reactTag
+                                 x:(nonnull NSNumber *)x
+                                 y:(nonnull NSNumber *)y
+                                 z:(nonnull NSNumber *)z)
+{
+    NSArray<NSNumber *> *rotation = @[x, y, z];
+    VRTDispatchNodeCommand(self.bridge, reactTag, @"setRotationEuler", ^(VRTNode *node) {
+        node.rotation = rotation;
+    });
+}
+
+RCT_EXPORT_METHOD(setScale:(nonnull NSNumber *)reactTag
+                         x:(nonnull NSNumber *)x
+                         y:(nonnull NSNumber *)y
+                         z:(nonnull NSNumber *)z)
+{
+    NSArray<NSNumber *> *scale = @[x, y, z];
+    VRTDispatchNodeCommand(self.bridge, reactTag, @"setScale", ^(VRTNode *node) {
+        node.scale = scale;
+    });
+}
 
 @end
