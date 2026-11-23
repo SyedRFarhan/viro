@@ -103,12 +103,8 @@ const withBranchAndroid = (config) => {
 };
 const withViroProjectBuildGradle = (config) => (0, config_plugins_1.withProjectBuildGradle)(config, async (newConfig) => {
     newConfig.modResults.contents = newConfig.modResults.contents.replace(/minSdkVersion.*/, `minSdkVersion = 24`);
-    // Ensure New Architecture is enabled
-    //if (!newConfig.modResults.contents.includes("newArchEnabled=true")) {
-    //  newConfig.modResults.contents +=
-    //    "\n// ViroReact requires New Architecture\nnewArchEnabled=true\n";
-    //}
-    newConfig.modResults.contents = newConfig.modResults.contents.replace(/classpath\("com.android.tools.build:gradle.*/, `classpath('com.android.tools.build:gradle:4.1.1')`);
+    // Expo / React Native owns the Android Gradle plugin version. Downgrading it
+    // here breaks SDK 57 projects even when the prebuilt AAR compiles successfully.
     return newConfig;
 });
 const withViroAppBuildGradle = (config) => (0, config_plugins_1.withAppBuildGradle)(config, async (config) => {

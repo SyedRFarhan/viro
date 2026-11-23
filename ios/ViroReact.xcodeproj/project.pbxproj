@@ -207,7 +207,6 @@
 		94C35AD52FC0DE200064C011 /* VRTVirtualButtonViewManager.mm in Sources */ = {isa = PBXBuildFile; fileRef = 94C35AD32FC0DE1F0064C011 /* VRTVirtualButtonViewManager.mm */; };
 		94C35AD62FC0DE210064C011 /* VRTVirtualButtonView.h in Copy Headers to ios/dist/include */ = {isa = PBXBuildFile; fileRef = 94C35AD02FC0DE1F0064C011 /* VRTVirtualButtonView.h */; };
 		94C35AD72FC0DE210064C011 /* VRTVirtualButtonViewManager.h in Copy Headers to ios/dist/include */ = {isa = PBXBuildFile; fileRef = 94C35AD22FC0DE1F0064C011 /* VRTVirtualButtonViewManager.h */; };
-		987955A5808F4974B27ED9A9 /* CoreVideo.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7DD84FE2538040D992D1FA2A /* CoreVideo.framework */; };
 		A258D60FF266D185B72BABE0 /* VRODetectionResolver.mm in Sources */ = {isa = PBXBuildFile; fileRef = 2C4C156252C1B5F692120D90 /* VRODetectionResolver.mm */; };
 		A26DF14FD2544F45BAECEC28 /* VRTCameraTexture.h in Copy Headers to ios/dist/include */ = {isa = PBXBuildFile; fileRef = 47F4064B745B414CB04314CB /* VRTCameraTexture.h */; };
 		A50A310F1ECE1E8800DEBE9B /* VRTNodeModule.mm in Sources */ = {isa = PBXBuildFile; fileRef = A50A310D1ECE1E8800DEBE9B /* VRTNodeModule.mm */; };
@@ -931,13 +930,10 @@
 		1DC6D4389479C41D1552395A /* VROFrameRingBuffer.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = VROFrameRingBuffer.mm; sourceTree = "<group>"; };
 		2AF018FC09EE4E59888B5326 /* VRTCameraTextureModule.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = VRTCameraTextureModule.h; path = ViroReact/VRTCameraTextureModule.h; sourceTree = "<group>"; };
 		2C4C156252C1B5F692120D90 /* VRODetectionResolver.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = VRODetectionResolver.mm; sourceTree = "<group>"; };
-		407FEA7FE142D05096473A55 /* libPods-ViroReact.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = "libPods-ViroReact.a"; sourceTree = BUILT_PRODUCTS_DIR; };
 		47F4064B745B414CB04314CB /* VRTCameraTexture.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = VRTCameraTexture.h; path = ViroReact/Views/VRTCameraTexture.h; sourceTree = "<group>"; };
 		57CF2B561ADD4A318A7E0025 /* VRTCameraTextureManager.mm */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.cpp.objcpp; name = VRTCameraTextureManager.mm; path = ViroReact/VRTCameraTextureManager.mm; sourceTree = "<group>"; };
 		59F2ABC13A6A45E0A96EA94E /* VRTCameraTextureManager.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = VRTCameraTextureManager.h; path = ViroReact/VRTCameraTextureManager.h; sourceTree = "<group>"; };
-		7DD84FE2538040D992D1FA2A /* CoreVideo.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreVideo.framework; path = System/Library/Frameworks/CoreVideo.framework; sourceTree = SDKROOT; };
 		81F15EEF2FA6130600ADADBE /* VROFrameCaptureService.mm */ = {isa = PBXFileReference; includeInIndex = 1; path = VROFrameCaptureService.mm; sourceTree = "<group>"; };
-		87B59D56AB524E3AAE4E1260 /* VRTObjectDetectorViewManager.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = VRTObjectDetectorViewManager.h; path = ViroReact/Views/VRTObjectDetectorViewManager.h; sourceTree = "<group>"; };
 		8983C0BABC2851CD7FB27DF7 /* VROFrameRingBuffer.h */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.c.h; path = VROFrameRingBuffer.h; sourceTree = "<group>"; };
 		8A04D4DE2023EDDF00FD5F68 /* VRTARTrackingTargetsModule.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; name = VRTARTrackingTargetsModule.h; path = ViroReact/AR/Modules/VRTARTrackingTargetsModule.h; sourceTree = "<group>"; };
 		8A04D4DF2023EDDF00FD5F68 /* VRTARTrackingTargetsModule.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; name = VRTARTrackingTargetsModule.mm; path = ViroReact/AR/Modules/VRTARTrackingTargetsModule.mm; sourceTree = "<group>"; };

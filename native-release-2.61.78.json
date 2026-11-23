@@ -1,0 +1,34 @@
+{
+  "ios/dist/lib/libViroReact.a": {
+    "bytes": 6041216,
+    "sha256": "aa4111859e534cc85976d727aa3fb0368403322e43790d2e28bea66aab489537"
+  },
+  "ios/dist/ViroRenderer/ViroKit.framework/ViroKit": {
+    "bytes": 21128760,
+    "sha256": "69beecd63b52fa539194df3b84e7da7b7b100d9a62470ef0d0bd5833d8f9428f"
+  },
+  "ios/dist/ViroRenderer/armv7_arm64/ViroKit.framework/ViroKit": {
+    "bytes": 21128760,
+    "sha256": "69beecd63b52fa539194df3b84e7da7b7b100d9a62470ef0d0bd5833d8f9428f"
+  },
+  "ios/dist/ViroRendererVisionOS/ViroKit.xcframework/xros-arm64/libViroKitVisionOS.a": {
+    "bytes": 10093216,
+    "sha256": "ba699d6ef602894593ade3bcec9b29361c66c819f12dfec498603648dd281de3"
+  },
+  "ios/dist/ViroRendererVisionOS/ViroKit.xcframework/xros-arm64_x86_64-simulator/libViroKitVisionOS.a": {
+    "bytes": 20309496,
+    "sha256": "834d089e4fa2a6b5d6fa7683c3df92e7c7f4a2e78b9c7f074baab06dd2b2508d"
+  },
+  "android/viro_renderer/viro_renderer-release.aar": {
+    "bytes": 12952157,
+    "sha256": "ca68ba9cd21789613c88b9c5dfcd351b583629c258a8047b4f47c3530c874691"
+  },
+  "android/react_viro/react_viro-release.aar": {
+    "bytes": 569650,
+    "sha256": "cdbbdb09390cdd97bb4ae23cd7a1933b2891f9c7258ba449d9c50df4d4602bbe"
+  },
+  "archive": {
+    "bytes": 199449882,
+    "sha256": "be6a6941240887edb135d6b8ff0c8cd8f79253351ebe25af4462e15c6fe364da"
+  }
+}
