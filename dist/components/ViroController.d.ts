@@ -4,6 +4,8 @@ import { ViroCommonProps, ViroObjectProps } from "./AR/ViroCommonProps";
 import { ViroClickEvent, ViroClickStateEvent, ViroControllerStatus, ViroControllerStatusEvent, ViroDragEvent, ViroFuseEvent, ViroPinchEvent, ViroRotateEvent, ViroScrollEvent, ViroSwipeEvent, ViroTouchEvent } from "./Types/ViroEvents";
 import { ViroNativeRef, ViroSource } from "./Types/ViroUtils";
 type Props = ViroCommonProps & ViroObjectProps & {
+    /** Raw button edges also fire over real surfaces with no virtual click target. */
+    onControllerButton?: (state: ViroClickStateEvent["clickState"], source: number, hasTarget: boolean) => void;
     onSwipe?: () => void;
     onControllerStatus?: (status: ViroControllerStatus, source: ViroSource) => void;
     reticleVisibility?: boolean;

@@ -34,6 +34,13 @@ export type ViroCaptureResult = {
 };
 
 export type VRModuleOpenXRType = {
+  /** Queues capture-time pose (ns > 0) or a world ray (ns = 0). Renderer-thread runtime calls. */
+  requestSpatialQuery?: (viewTag: number, id: number, monotonicNs: string, epoch: number,
+    ox: number, oy: number, oz: number, dx: number, dy: number, dz: number) => Promise<boolean>;
+  /** Consumes one bounded query result; returns pending until the renderer answers. */
+  takeSpatialQuery?: (viewTag: number, id: number) => Promise<string>;
+  configureEnvironmentRaycast?: (viewTag: number, enabled: boolean, maxDistance: number, updateHz: number) => Promise<boolean>;
+  getEnvironmentRaycastSnapshot?: (viewTag: number, source: number) => Promise<string>;
   recenterTracking?: (viewTag: number) => void;
   /** Left-eye capture of the next frame. Resolves, never rejects. */
   takeScreenshot?: (

@@ -101,7 +101,7 @@ describe("connection", () => {
       // Logged by the relay so one client build can be told from another. The
       // version is generated from package.json, so match the shape, not a
       // number that changes every release.
-      "x-rv-client": expect.stringMatching(/^viro\/\d+\.\d+\.\d+ \(\w+\)$/),
+      "x-rv-client": expect.stringMatching(/^viro\/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(\w+\)$/),
     });
   });
 
@@ -147,7 +147,7 @@ describe("header providers", () => {
       Authorization: "Bearer t1",
       "x-project-id": "p",
       // The app tag stays in front of the build tag, as on the pose channel.
-      "x-rv-client": expect.stringMatching(/^app viro\/\d+\.\d+\.\d+ \(\w+\)$/),
+      "x-rv-client": expect.stringMatching(/^app viro\/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)? \(\w+\)$/),
     });
   });
 

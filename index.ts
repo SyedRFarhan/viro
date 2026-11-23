@@ -654,3 +654,6 @@ export type {
 } from "./components/Studio";
 
 export { isStudioApiError } from "./components/Studio";
+
+export { ViroEnvironmentRaycast } from "./components/Utilities/ViroEnvironmentRaycast";
+export type { ViroEnvironmentRaySource, ViroEnvironmentRaycastConfig, ViroEnvironmentRaycastState, ViroEnvironmentRaycastMiss, ViroEnvironmentRaycastSnapshot } from "./components/Utilities/ViroEnvironmentRaycast";

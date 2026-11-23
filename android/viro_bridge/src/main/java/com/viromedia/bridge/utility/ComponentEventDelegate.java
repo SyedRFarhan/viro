@@ -93,6 +93,7 @@ public class ComponentEventDelegate implements EventDelegate.EventDelegateCallba
         WritableMap event = Arguments.createMap();
         event.putInt("source", source);
         event.putInt("clickState", clickState.getTypeId());
+        event.putBoolean("hasTarget", node != null);
         event.putArray("position", positionArray);
 
         ViroEventEmitter.emit(component.getReactContext(), component.getId(),

@@ -111,6 +111,71 @@ public class VRModuleOpenXR extends ReactContextBaseJavaModule {
         sharedFrameOp(sceneNavTag, groupId, true, promise);
     }
 
+    /** Configure the render-thread live raycaster. Acknowledges configuration, not readiness. */
+    @ReactMethod
+    public void configureEnvironmentRaycast(final int sceneNavTag, final boolean enabled,
+                                            final double maxDistance, final double updateHz,
+                                            final Promise promise) {
+        withEnvironmentView(sceneNavTag, promise, view -> {
+            view.configureEnvironmentRaycast(enabled, (float) maxDistance, (float) updateHz);
+            promise.resolve(true);
+        });
+    }
+
+    /** Read a cached snapshot; never performs an OpenXR call on the React/UI thread. */
+    @ReactMethod
+    public void getEnvironmentRaycastSnapshot(final int sceneNavTag, final int source,
+                                              final Promise promise) {
+        if (source != 0 && source != 1 && source != 4) {
+            promise.reject("E_RAYCAST_SOURCE", "Use source 0 (head), 1 (right), or 4 (left)");
+            return;
+        }
+        withEnvironmentView(sceneNavTag, promise,
+            view -> promise.resolve(view.getEnvironmentRaycastSnapshot(source)));
+    }
+
+    @ReactMethod
+    public void requestSpatialQuery(int tag, int id, String monotonicNs, double epoch,
+                                    double ox, double oy, double oz, double dx, double dy, double dz, Promise promise) {
+        try {
+            final long ns = Long.parseLong(monotonicNs);
+            withEnvironmentView(tag, promise, view -> promise.resolve(view.requestSpatialQuery(
+                id, ns, (long) epoch, (float)ox, (float)oy, (float)oz, (float)dx, (float)dy, (float)dz)));
+        } catch (NumberFormatException error) { promise.reject("E_CAMERA_TIME", "Invalid monotonic timestamp"); }
+    }
+    @ReactMethod
+    public void takeSpatialQuery(int tag, int id, Promise promise) {
+        withEnvironmentView(tag, promise, view -> promise.resolve(view.takeSpatialQuery(id)));
+    }
+
+    private interface EnvironmentViewAction { void run(ViroViewOpenXR view); }
+
+    private void withEnvironmentView(final int tag, final Promise promise,
+                                     final EnvironmentViewAction action) {
+        UIManager manager = UIManagerHelper.getUIManager(getReactApplicationContext(), tag);
+        if (!(manager instanceof FabricUIManager)) {
+            promise.reject("E_RAYCAST_VIEW", "Quest navigator is not mounted");
+            return;
+        }
+        ((FabricUIManager) manager).addUIBlock(new com.facebook.react.fabric.interop.UIBlock() {
+            @Override
+            public void execute(com.facebook.react.fabric.interop.UIBlockViewResolver resolver) {
+                try {
+                    View navigator = resolver.resolveView(tag);
+                    ViroView view = navigator instanceof VRTVRSceneNavigator
+                        ? ((VRTVRSceneNavigator) navigator).getViroView() : null;
+                    if (!(view instanceof ViroViewOpenXR)) {
+                        promise.reject("E_RAYCAST_VIEW", "Quest OpenXR view is unavailable");
+                        return;
+                    }
+                    action.run((ViroViewOpenXR) view);
+                } catch (Exception error) {
+                    promise.reject("E_RAYCAST_VIEW", error);
+                }
+            }
+        });
+    }
+
     private static void resolveFailure(Promise promise, String error) {
         WritableMap r = Arguments.createMap();
         r.putBoolean("success", false);

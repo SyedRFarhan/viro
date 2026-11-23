@@ -112,3 +112,5 @@ export type { VRModuleOpenXRType, ViroCaptureResult, ViroPassthroughStyle };
 export type { ImmersiveSpaceStyle, ViroInputTuning, ViroSharedSpaceState, } from "./components/VisionOS/ViroVisionOSModule";
 export type { StudioSceneResponse, StudioAsset, StudioAnimation, StudioCollisionBinding, StudioSceneFunction, StudioSceneMeta, StudioProjectMeta, StudioSceneNavigatorHandle, StudioSceneNavigatorProps, StudioApiError, StudioApiErrorFields, StudioColocationErrorCode, StudioColocationOptions, StudioColocationRoom, StudioColocationState, } from "./components/Studio";
 export { isStudioApiError } from "./components/Studio";
+export { ViroEnvironmentRaycast } from "./components/Utilities/ViroEnvironmentRaycast";
+export type { ViroEnvironmentRaySource, ViroEnvironmentRaycastConfig, ViroEnvironmentRaycastState, ViroEnvironmentRaycastMiss, ViroEnvironmentRaycastSnapshot } from "./components/Utilities/ViroEnvironmentRaycast";

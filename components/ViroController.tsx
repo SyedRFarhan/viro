@@ -36,6 +36,8 @@ const ViroControllerModule = NativeModules.VRTControllerModule;
 
 type Props = ViroCommonProps &
   ViroObjectProps & {
+    /** Raw button edges also fire over real surfaces with no virtual click target. */
+    onControllerButton?: (state: ViroClickStateEvent["clickState"], source: number, hasTarget: boolean) => void;
     onSwipe?: () => void;
     onControllerStatus?: (
       status: ViroControllerStatus,
@@ -54,6 +56,11 @@ export class ViroController extends React.Component<Props> {
   };
 
   _onClickState = (event: NativeSyntheticEvent<ViroClickStateEvent>) => {
+    this.props.onControllerButton?.(
+      event.nativeEvent.clickState,
+      typeof event.nativeEvent.source === "number" ? event.nativeEvent.source : -1,
+      event.nativeEvent.hasTarget ?? event.nativeEvent.position?.length === 3
+    );
     this.props.onClickState &&
       this.props.onClickState(
         event.nativeEvent.clickState,
@@ -154,7 +161,8 @@ export class ViroController extends React.Component<Props> {
         }}
         canClick={
           this.props.onClick != undefined ||
-          this.props.onClickState != undefined
+          this.props.onClickState != undefined ||
+          this.props.onControllerButton != undefined
         }
         canTouch={this.props.onTouch != undefined}
         canScroll={this.props.onScroll != undefined}

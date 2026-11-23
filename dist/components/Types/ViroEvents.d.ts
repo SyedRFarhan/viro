@@ -23,6 +23,8 @@ export type ViroClickEvent = {
 };
 export type ViroClickStateEvent = {
     clickState: ViroClickState;
+    /** True when the press is routed to an interactive virtual node (including click grace). */
+    hasTarget?: boolean;
     position: Viro3DPoint;
     source: ViroSource;
 };

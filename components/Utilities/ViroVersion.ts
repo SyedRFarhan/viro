@@ -1,1 +1,1 @@
-export const VIRO_VERSION = "2.61.77";
+export const VIRO_VERSION = "2.61.79-quest.3";
