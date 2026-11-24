@@ -1,60 +1,101 @@
 import * as React from "react";
 import { ViroNode } from "../ViroNode";
-import { ViroFlexView } from "../ViroFlexView";
-import { ViroText } from "../ViroText";
+import type { ViroSource } from "../Types/ViroUtils";
 import { exitVRScene } from "../Utilities/VRModuleOpenXR";
 import { VRQuestNavigatorBridge } from "../Utilities/VRQuestNavigatorBridge";
+import { questAlertStore } from "./domain/questAlertStore";
+import { isSelectClick } from "./domain/questInput";
 import {
   computeHeadLockedTransform,
   CameraPose,
+  QUEST_PANEL_SCALE,
 } from "./domain/questHeadLockedTransform";
 import { studioColocationIndicatorContent } from "./colocation/indicatorContent";
 import { studioColocationStore } from "./domain/colocationStore";
+import { questMenuStore } from "./domain/questMenuStore";
+import { QUEST_PANEL_TEXT } from "./questPanelStyle";
+import { questAlertLayout } from "./StudioQuestAlertOverlay";
+import {
+  QuestPanelLine,
+  questPanelLayout,
+  StudioQuestPanelCard,
+} from "./StudioQuestPanelCard";
 import { useStudioColocation } from "./useStudioColocation";
+
+// How long the scene name, a live session's status, or the reason the last
+// session ended stays up on its own.
+const PEEK_MS = 5000;
 
 const subscribeToColocation = (onChange: () => void) =>
   studioColocationStore.subscribe(onChange);
+const getFailure = () => studioColocationStore.getFailure();
+const subscribeToMenu = (onChange: () => void) =>
+  questMenuStore.subscribe(onChange);
+const getMenuItems = () => questMenuStore.getItems();
+const subscribeToAlert = (onChange: () => void) =>
+  questAlertStore.subscribe(onChange);
+const isAlertShown = () => questAlertStore.isActive();
 
 type Props = {
   /** Latest cached camera pose (throttled — see StudioARScene). Null before
    * the first onCameraTransformUpdate fires. */
   cameraPose: CameraPose | null;
   sceneName: string | null;
-  /** "AUTOMATIC" | "MANUAL" | "NONE" — plane status line is hidden for NONE. */
-  planeDetectionMode: string;
-  hasFoundPlane: boolean;
+  /** Toggled by the menu button or the palm menu pinch (StudioARScene's
+   * controller). */
+  menuOpen: boolean;
+  onCloseMenu: () => void;
+  /** The tap-to-place prompt or the empty-scene message is in view. */
+  promptShown: boolean;
 };
 
 // Same exit path as the hardware back button (ViroQuestEntryPoint's
-// BackHandler, see roadmap task 2): invoke the current intent's onExitViro
-// before finishing VRActivity.
-function handleExitClick() {
+// BackHandler): invoke the current intent's onExitViro before finishing
+// VRActivity.
+export function handleQuestExitClick(_position: unknown, source: ViroSource) {
+  if (!isSelectClick(source)) return;
   VRQuestNavigatorBridge.getIntent()?.rendererConfig?.onExitViro?.();
   exitVRScene();
 }
 
 /**
- * Quest has no 2D chrome (header, back, plane banner) — StudioGo's is stuck
- * in MainActivity, out of view once VRActivity takes the display (see
- * ViroXRSceneNavigator, which renders null on Quest). This is the in-scene
- * replacement: a small persistent head-locked HUD with the scene name, plane
- * status (or a shared session's status and join code, unless the navigator's
- * colocationIndicator is false), and an in-scene "Exit" the hardware back button
- * already covers,
- * but this makes it discoverable and provides a scene name / plane status
- * that has no other Quest-visible equivalent.
+ * Quest has no 2D chrome: the host's is stuck in MainActivity, out of view once
+ * VRActivity takes the display. This is the in-scene replacement. It is placed
+ * in the room in front of the wearer when it appears and stays there, rather
+ * than following the head:
  *
- * Sits below StudioQuestAlertOverlay's position (verticalOffsetM) so an
- * ALERT firing at the same time doesn't render on top of it.
+ * - the scene name, for a few seconds after the scene opens;
+ * - a shared session's status and join code (unless the navigator's
+ *   colocationIndicator is false), placed again whenever the status changes.
+ *   It stays up while the session is being set up or has failed, and for a
+ *   few seconds once it is live. When the host clears its colocation prop on
+ *   failure, the reason shows for a few seconds and stays in the menu until
+ *   the next session;
+ * - the menu, which the left controller's menu button or, with hands, a pinch
+ *   with the palm facing the wearer opens and closes: the same lines, the
+ *   host's questMenuItems, and Exit. B closes it, and exits while it is
+ *   closed.
+ *
+ * It is centred where the wearer looked when it was placed. While an ALERT, the
+ * placement prompt or the empty-scene message holds the centre, the closed
+ * panel moves below it.
  */
 export function StudioQuestSceneHudOverlay({
   cameraPose,
   sceneName,
-  planeDetectionMode,
-  hasFoundPlane,
+  menuOpen,
+  onCloseMenu,
+  promptShown,
 }: Props) {
+  const live = useStudioColocation();
+  const failure = React.useSyncExternalStore(
+    subscribeToColocation,
+    getFailure,
+    getFailure
+  );
+  const ended = live.status === "idle" && failure !== null;
   const session = studioColocationIndicatorContent(
-    useStudioColocation(),
+    ended ? failure : live,
     null,
     "headset"
   );
@@ -64,97 +105,204 @@ export function StudioQuestSceneHudOverlay({
     () => true
   );
   const colocation = showSession ? session : null;
-  if (!cameraPose) return null;
+  const menuItems = React.useSyncExternalStore(
+    subscribeToMenu,
+    getMenuItems,
+    getMenuItems
+  );
+  const alertShown = React.useSyncExternalStore(
+    subscribeToAlert,
+    isAlertShown,
+    isAlertShown
+  );
+  const alertTitle = alertShown ? questAlertStore.title() : null;
+  const alertMessage = alertShown ? questAlertStore.message() : null;
+  const alertButtonLabel = questAlertStore.buttonLabel();
+  const alertPanelHeight = React.useMemo(
+    () =>
+      alertMessage === null
+        ? 0
+        : questAlertLayout(alertTitle, alertMessage, alertButtonLabel)
+            .panelHeight,
+    [alertTitle, alertMessage, alertButtonLabel]
+  );
 
-  const height = colocation ? (colocation.detail ? 0.9 : 0.55) : 0.5;
-  const { position, rotation } = computeHeadLockedTransform(cameraPose, {
-    distanceM: 1.2,
-    // Grows downwards, so its top edge stays where an alert expects it.
-    verticalOffsetM: -0.4 - (height - 0.5) / 2,
+  const poseRef = React.useRef(cameraPose);
+  React.useEffect(() => {
+    poseRef.current = cameraPose;
   });
 
+  // The pose the panel was placed from. Never follows the camera after that.
+  const [placedAt, setPlacedAt] = React.useState<CameraPose | null>(null);
+  const [peek, setPeek] = React.useState<"intro" | "status" | null>("intro");
+  const place = React.useCallback(() => {
+    if (poseRef.current) setPlacedAt(poseRef.current);
+  }, []);
+
+  const hasPose = cameraPose !== null;
+  React.useEffect(() => {
+    if (!hasPose) return;
+    place();
+    const timer = setTimeout(
+      () => setPeek((p) => (p === "intro" ? null : p)),
+      PEEK_MS
+    );
+    return () => clearTimeout(timer);
+  }, [hasPose, place]);
+
+  // Placed while rendering, not in an effect: an effect lets the opened menu
+  // draw one frame at the previous placement, and the wearer sees it jump.
+  const [menuWasOpen, setMenuWasOpen] = React.useState(menuOpen);
+  // The item each controller or hand points at. An item that unmounts while
+  // pointed at never reports the ray leaving, so this resets with the menu.
+  const [hoveredBySource, setHoveredBySource] = React.useState<
+    Record<number, string>
+  >({});
+  if (menuOpen !== menuWasOpen) {
+    setMenuWasOpen(menuOpen);
+    setHoveredBySource({});
+    if (menuOpen && cameraPose) setPlacedAt(cameraPose);
+  }
+
+  const statusKey = colocation
+    ? `${colocation.title}\n${colocation.code ?? ""}`
+    : null;
+  const statusStays =
+    colocation !== null && colocation.tone !== "live" && !ended;
+  // Placed while rendering too, for the menu's reason. An open menu stays
+  // where the wearer opened it.
+  const [statusWas, setStatusWas] = React.useState(statusKey);
+  if (statusKey !== statusWas) {
+    setStatusWas(statusKey);
+    if (statusKey !== null && !menuOpen && cameraPose) setPlacedAt(cameraPose);
+  }
+  React.useEffect(() => {
+    if (statusKey === null) {
+      setPeek((p) => (p === "status" ? null : p));
+      return;
+    }
+    setPeek("status");
+    if (statusStays) return;
+    const timer = setTimeout(
+      () => setPeek((p) => (p === "status" ? null : p)),
+      PEEK_MS
+    );
+    return () => clearTimeout(timer);
+  }, [statusKey, statusStays]);
+
+  if ((!menuOpen && peek === null) || !placedAt) return null;
+
+  const lines: QuestPanelLine[] = [
+    {
+      key: "name",
+      text: sceneName ?? "Untitled scene",
+      fontSize: 14,
+      color: QUEST_PANEL_TEXT.primary,
+      bold: true,
+    },
+  ];
+  if (colocation) {
+    lines.push({
+      key: "status",
+      text: colocation.title,
+      fontSize: 13,
+      color:
+        colocation.tone === "error"
+          ? QUEST_PANEL_TEXT.error
+          : QUEST_PANEL_TEXT.primary,
+    });
+    // Beside the title the code wrapped, split across two lines.
+    if (colocation.code) {
+      lines.push({
+        key: "code",
+        text: colocation.code,
+        fontSize: 13,
+        color: QUEST_PANEL_TEXT.primary,
+      });
+    }
+    if (colocation.detail) {
+      lines.push({
+        key: "detail",
+        text: colocation.detail,
+        fontSize: 11,
+        color: QUEST_PANEL_TEXT.secondary,
+      });
+    }
+  }
+  if (menuOpen) {
+    menuItems.forEach((item, index) =>
+      lines.push({
+        key: `item:${index}:${item.label}`,
+        text: item.label,
+        fontSize: 13,
+        color: QUEST_PANEL_TEXT.primary,
+        onClick: (_position, source) => {
+          if (!isSelectClick(source)) return;
+          onCloseMenu();
+          item.onPress();
+        },
+      })
+    );
+    lines.push({
+      key: "exit",
+      text: "Exit",
+      fontSize: 13,
+      color: QUEST_PANEL_TEXT.primary,
+      onClick: handleQuestExitClick,
+    });
+  }
+  lines.push({
+    key: "hint",
+    text: menuOpen
+      ? "Menu button or palm pinch to close"
+      : "Menu button or palm pinch for the menu",
+    fontSize: 11,
+    color: QUEST_PANEL_TEXT.secondary,
+  });
+
+  const layout = questPanelLayout(lines);
+  const { height } = layout;
+  const centred = menuOpen || (!alertShown && !promptShown);
+  const { position, rotation } = computeHeadLockedTransform(placedAt, {
+    distanceM: 1.2,
+    // Below the centre, the panel hangs from just under the alert's bottom
+    // edge or the prompt's line, and grows downwards.
+    verticalOffsetM: centred
+      ? 0
+      : QUEST_PANEL_SCALE *
+        ((alertShown ? -alertPanelHeight / 2 - 0.05 : -0.15) - height / 2),
+  });
+
+  const hoveredKeys = new Set(Object.values(hoveredBySource));
+  const hoverItem =
+    (key: string) =>
+    (isHovering: boolean, _position: unknown, source: ViroSource) => {
+      // Eye gaze (Quest Pro) hovers too, and cannot click.
+      if (!isSelectClick(source)) return;
+      const id = source as unknown as number;
+      setHoveredBySource((current) => {
+        if (isHovering) {
+          return current[id] === key ? current : { ...current, [id]: key };
+        }
+        if (current[id] !== key) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+    };
+
   return (
-    <ViroNode position={position} rotation={rotation}>
-      <ViroFlexView
-        width={1.6}
-        height={height}
-        style={{
-          backgroundColor: "rgba(0,0,0,0.6)",
-          justifyContent: "center",
-          alignItems: "center",
-          padding: 0.04,
-        }}
-      >
-        <ViroText
-          text={sceneName ?? "Untitled scene"}
-          width={1.5}
-          height={0.15}
-          style={{
-            fontFamily: "Arial",
-            fontSize: 14,
-            color: "#FFFFFF",
-            textAlign: "center",
-          }}
-        />
-        {colocation && (
-          <ViroText
-            text={
-              colocation.code
-                ? `${colocation.title}   ${colocation.code}`
-                : colocation.title
-            }
-            width={1.5}
-            height={0.15}
-            style={{
-              fontFamily: "Arial",
-              fontSize: 13,
-              color: colocation.tone === "error" ? "#FF8A80" : "#FFFFFF",
-              textAlign: "center",
-            }}
-          />
-        )}
-        {colocation?.detail && (
-          <ViroText
-            text={colocation.detail}
-            width={1.5}
-            // Three lines: a failure's reason runs long, and ViroText drops
-            // what does not fit without a sign.
-            height={0.36}
-            style={{
-              fontFamily: "Arial",
-              fontSize: 11,
-              color: "#CCCCCC",
-              textAlign: "center",
-            }}
-          />
-        )}
-        {/* A shared scene sits on the shared frame, not on a plane. */}
-        {!session && planeDetectionMode !== "NONE" && (
-          <ViroText
-            text={hasFoundPlane ? "Plane found" : "Scanning for planes…"}
-            width={1.5}
-            height={0.12}
-            style={{
-              fontFamily: "Arial",
-              fontSize: 11,
-              color: "#CCCCCC",
-              textAlign: "center",
-            }}
-          />
-        )}
-        <ViroText
-          text="[ Exit ]"
-          width={1.5}
-          height={0.15}
-          onClick={handleExitClick}
-          style={{
-            fontFamily: "Arial",
-            fontSize: 13,
-            color: "#7FCBFF",
-            textAlign: "center",
-          }}
-        />
-      </ViroFlexView>
+    <ViroNode
+      position={position}
+      rotation={rotation}
+      scale={[QUEST_PANEL_SCALE, QUEST_PANEL_SCALE, QUEST_PANEL_SCALE]}
+    >
+      <StudioQuestPanelCard
+        layout={layout}
+        interactive={menuOpen}
+        hoveredKeys={hoveredKeys}
+        onHoverItem={hoverItem}
+      />
     </ViroNode>
   );
 }

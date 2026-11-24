@@ -25,12 +25,14 @@ import {
   ViroDragEvent,
   ViroFuseEvent,
   ViroPinchEvent,
+  ViroPinchState,
   ViroRotateEvent,
+  ViroRotateState,
   ViroScrollEvent,
   ViroSwipeEvent,
   ViroTouchEvent,
 } from "./Types/ViroEvents";
-import { ViroNativeRef, ViroSource } from "./Types/ViroUtils";
+import { Viro3DPoint, ViroNativeRef, ViroSource } from "./Types/ViroUtils";
 
 const ViroControllerModule = NativeModules.VRTControllerModule;
 
@@ -45,8 +47,42 @@ type Props = ViroCommonProps &
     ) => void;
     reticleVisibility?: boolean;
     controllerVisibility?: boolean;
+    /**
+     * Fires while a source drags, with the dragged-to world position. Delivered on
+     * iOS, Android and Quest. Setting it enables drag events on the controller
+     * (canDrag).
+     */
+    onDrag?: (dragToPos: Viro3DPoint, source: ViroSource) => void;
+    /**
+     * Fires on a two-finger pinch on the touch screen, with the scale relative to
+     * the start of the gesture. Same payload as a node's onPinch. Delivered on iOS
+     * and Android touch screens; a Quest controller does not pinch. Setting it
+     * enables pinch events on the controller (canPinch).
+     */
+    onPinch?: (
+      pinchState: ViroPinchState,
+      scaleFactor: number,
+      source: ViroSource
+    ) => void;
+    /**
+     * Fires on a two-finger rotation on the touch screen, with the rotation in
+     * degrees since the start of the gesture. Same payload as a node's onRotate.
+     * Delivered on iOS and Android touch screens; a Quest controller does not
+     * rotate. Setting it enables rotate events on the controller (canRotate).
+     */
+    onRotate?: (
+      rotateState: ViroRotateState,
+      rotationFactor: number,
+      source: ViroSource
+    ) => void;
   };
 
+/**
+ * Every platform takes the same handlers. onClick, onClickState, onFuse, onDrag,
+ * onPinch and onRotate are delivered on iOS, Android and Quest. onTouch, onScroll,
+ * onSwipe and onControllerStatus come from a hand controller and are delivered on
+ * Android and Quest only: no iOS input source produces them.
+ */
 export class ViroController extends React.Component<Props> {
   _component: ViroNativeRef = null;
 
@@ -138,6 +174,17 @@ export class ViroController extends React.Component<Props> {
     return await ViroControllerModule.getForwardVectorAsync(
       findNodeHandle(this)
     );
+  }
+
+  /**
+   * Where the ray that carries `source` last pointed, in world space, or null
+   * when that source has no ray of its own (a head-aimed controller). A click
+   * that hits nothing reports no position, so this says where it was aimed.
+   */
+  async getControllerRayAsync(
+    source: ViroSource
+  ): Promise<{ origin: Viro3DPoint; forward: Viro3DPoint } | null> {
+    return await ViroControllerModule.getRayAsync(findNodeHandle(this), source);
   }
 
   setNativeProps(nativeProps: Props) {

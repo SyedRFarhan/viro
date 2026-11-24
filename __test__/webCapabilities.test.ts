@@ -41,8 +41,7 @@ describe("webUnsupportedFeatures", () => {
     // and the host had nothing else to measure from. The host now reads each
     // target's world position off its renderer handle, so both cases are real.
     const bindings = { proximity_bindings: [{}] };
-    // MANUAL is left out: it reports its own limitation, the missing picker.
-    for (const detection of ["NONE", "AUTOMATIC"]) {
+    for (const detection of ["NONE", "AUTOMATIC", "MANUAL"]) {
       expect(
         webUnsupportedFeatures(
           sceneData({
@@ -87,11 +86,48 @@ describe("webUnsupportedFeatures", () => {
     expect(features).toEqual([]);
   });
 
-  test("reports manual plane selection, which has no web picker", () => {
+  test("does not report manual plane selection, which mounts the plane selector", () => {
     expect(
       webUnsupportedFeatures(
         sceneData({ scene: { id: "s1", plane_detection: "MANUAL" } }),
       ),
-    ).toEqual(["manual plane selection"]);
+    ).toEqual([]);
+  });
+
+  test("does not report dragging", () => {
+    expect(
+      webUnsupportedFeatures(sceneData({ assets: [asset({ is_draggable: true })] })),
+    ).toEqual([]);
+  });
+
+  test("does not report photo and video functions, which capture the canvas", () => {
+    expect(
+      webUnsupportedFeatures(
+        sceneData({
+          functions: [{ function_type: "TAKE_PHOTO" }, { function_type: "RECORD_VIDEO" }],
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  test("reports occlusion in AR only", () => {
+    const scene = sceneData({ project: { id: "p1", occlusion_mode: "PEOPLEONLY" } });
+    expect(webUnsupportedFeatures(scene, "ar")).toEqual(["occlusion"]);
+    // No camera feed in 3d, so there is nothing to occlude.
+    expect(webUnsupportedFeatures(scene, "3d")).toEqual([]);
+  });
+
+  test("reports a VPS-bound scene, whose plane assets are not rendered", () => {
+    expect(
+      webUnsupportedFeatures(
+        sceneData({
+          scene: {
+            id: "s1",
+            plane_detection: "NONE",
+            vps_location_id: "loc-1",
+          },
+        }),
+      ),
+    ).toEqual(["VPS location"]);
   });
 });

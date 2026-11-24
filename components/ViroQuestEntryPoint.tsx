@@ -10,6 +10,7 @@ import { StudioSceneErrorBoundary } from "./Studio/StudioSceneErrorBoundary";
 import { ViroScene } from "./ViroScene";
 import { ViroAmbientLight } from "./ViroAmbientLight";
 import { ViroText } from "./ViroText";
+import { ViroUsagePingSuppressed } from "./Utilities/ViroUsagePing";
 
 // Rendered in place of the crashed scene. Has to be a full, valid Viro scene
 // (not a plain RN <View>) — VRActivity's display is exclusively driven by the
@@ -23,11 +24,15 @@ function QuestCrashFallbackScene() {
         position={[0, 0, -2]}
         width={3}
         height={1}
-        style={{ fontFamily: "Arial", fontSize: 20, color: "#FFFFFF", textAlign: "center" }}
+        style={{ fontFamily: "sans-serif", fontSize: 20, color: "#FFFFFF", textAlign: "center" }}
       />
     </ViroScene>
   );
 }
+
+// Counted because a re-entry can mount the next VRActivity's surface before the
+// finishing one has unmounted.
+let mountedEntryPoints = 0;
 
 /**
  * Drop-in root component for VRActivity on Meta Quest.
@@ -47,6 +52,21 @@ export function ViroQuestEntryPoint() {
   const navRef = React.useRef<ViroVRSceneNavigator>(null);
 
   React.useEffect(() => VRQuestNavigatorBridge.onIntent(setIntent), []);
+
+  // The panel's viroAppProps, kept live: the panel re-renders, the scene sees the new object.
+  const [appProps, setAppProps] = React.useState<any>(() => VRQuestNavigatorBridge.getAppProps());
+  React.useEffect(() => VRQuestNavigatorBridge.onAppProps(setAppProps), []);
+
+  // VRActivity also ends without exitVRScene(), when the wearer quits from the
+  // system menu or Horizon OS brings the panel forward, and its surface unmounts
+  // either way.
+  React.useEffect(() => {
+    mountedEntryPoints++;
+    VRQuestNavigatorBridge.setVRActive(true);
+    return () => {
+      if (--mountedEntryPoints === 0) VRQuestNavigatorBridge.setVRActive(false);
+    };
+  }, []);
 
   // Wire hardware back button to exit VR. Apps that need custom back behaviour
   // can call AppRegistry.registerComponent('VRQuestScene', ...) to override.
@@ -83,7 +103,7 @@ export function ViroQuestEntryPoint() {
   React.useEffect(() => {
     if (!intent) return;
     const t = setTimeout(() => {
-      const tag = findNodeHandle(navRef.current);
+      const tag = findNodeHandle(navRef.current?._component ?? null);
       if (tag != null) VRQuestNavigatorBridge.setViewTag(tag);
     }, 100);
     return () => {
@@ -96,23 +116,28 @@ export function ViroQuestEntryPoint() {
 
   const { initialScene, rendererConfig } = intent;
 
+  // The intent comes from ViroXRSceneNavigator, which has already sent the ping for this scene.
   return (
-    <StudioSceneErrorBoundary
-      onError={(error) => VRQuestNavigatorBridge.reportQuestError(error)}
-      renderError={() => (
+    <ViroUsagePingSuppressed.Provider value={true}>
+      <StudioSceneErrorBoundary
+        onError={(error) => VRQuestNavigatorBridge.reportQuestError(error)}
+        renderError={() => (
+          <ViroVRSceneNavigator
+            initialScene={{ scene: QuestCrashFallbackScene }}
+            style={StyleSheet.absoluteFill}
+          />
+        )}
+      >
         <ViroVRSceneNavigator
-          initialScene={{ scene: QuestCrashFallbackScene }}
+          ref={navRef}
+          key={intent.intentKey}
+          initialScene={initialScene}
+          {...rendererConfig}
+          viroAppProps={appProps}
+          exposeArSceneNavigator
           style={StyleSheet.absoluteFill}
         />
-      )}
-    >
-      <ViroVRSceneNavigator
-        ref={navRef}
-        key={intent.intentKey}
-        initialScene={initialScene}
-        {...rendererConfig}
-        style={StyleSheet.absoluteFill}
-      />
-    </StudioSceneErrorBoundary>
+      </StudioSceneErrorBoundary>
+    </ViroUsagePingSuppressed.Provider>
   );
 }

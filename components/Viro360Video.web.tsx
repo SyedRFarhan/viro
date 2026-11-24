@@ -1,16 +1,25 @@
 /**
  * Web implementation of Viro360Video — an equirectangular video played on the
- * scene background sphere. Each decoded frame is uploaded as a texture and set
- * via setBackgroundSphere. Scene-level (renders no node).
+ * scene background sphere, each decoded frame uploaded into the sphere's texture.
+ * Scene-level (renders no node).
  *
- * MVP scope: source, paused, loop, muted, volume, rotation, onFinish/onError.
- * Perf: recreates a texture per frame (same tradeoff as ViroVideo).
+ * MVP scope: source, paused, loop, muted, volume, rotation, onFinish/onError,
+ * onBufferStart/End, onUpdateTime and the ref's seekToTime.
  */
-import { useEffect, useRef } from "react";
-import { useViroScene } from "./Web/ViroWebContext";
+import { useEffect, useImperativeHandle, useRef } from "react";
+import { useViroParentNode, useViroScene } from "./Web/ViroWebContext";
+import { setViroBackgroundRotation, setViroBackgroundSphere } from "./Web/viroBackground";
 import { resolveImageSource } from "./Web/viroImageLoader";
+import {
+  applyStereoMode,
+  forwardMediaEvents,
+  playWhenAllowed,
+  seekMedia,
+  streamVideoTexture,
+  type ViroMediaEventProps,
+} from "./Web/viroMedia";
 
-type Props = {
+type Props = ViroMediaEventProps & {
   source: unknown;
   paused?: boolean;
   loop?: boolean;
@@ -22,24 +31,18 @@ type Props = {
   [key: string]: any;
 };
 
-// requestVideoFrameCallback isn't in every TS DOM lib; access it via a cast.
-function requestVideoFrame(video: HTMLVideoElement, cb: () => void): number | null {
-  const fn = (video as any).requestVideoFrameCallback;
-  return typeof fn === "function" ? fn.call(video, cb) : null;
-}
-function cancelVideoFrame(video: HTMLVideoElement, id: number): void {
-  const fn = (video as any).cancelVideoFrameCallback;
-  if (typeof fn === "function") fn.call(video, id);
-}
-
 export function Viro360Video(props: Props): null {
   const scene = useViroScene();
+  const parent = useViroParentNode();
   const url = resolveImageSource(props.source);
   const [rx, ry, rz] = props.rotation ?? [0, 0, 0];
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
+  useImperativeHandle(props.ref, () => ({
+    seekToTime: (seconds: number) => seekMedia(videoRef.current, seconds),
+  }), []);
 
   useEffect(() => {
     if (!url) return;
@@ -49,77 +52,51 @@ export function Viro360Video(props: Props): null {
     video.crossOrigin = "anonymous";
     video.playsInline = true;
     videoRef.current = video;
+    const stopEvents = forwardMediaEvents(video, () => propsRef.current);
 
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-
-    let currentTex = 0;
-    let rafId = 0;
-    let vfcId = 0;
-    let cancelled = false;
-
-    const uploadFrame = () => {
-      if (cancelled || !ctx) return;
-      const w = video.videoWidth;
-      const h = video.videoHeight;
-      if (w > 0 && h > 0 && video.readyState >= video.HAVE_CURRENT_DATA) {
-        if (canvas.width !== w || canvas.height !== h) {
-          canvas.width = w;
-          canvas.height = h;
-        }
-        ctx.drawImage(video, 0, 0, w, h);
-        const rgba = ctx.getImageData(0, 0, w, h).data;
-        const tex = scene.createTextureRGBA(new Uint8Array(rgba.buffer.slice(0)), w, h, true);
-        scene.setBackgroundSphere(tex);
-        if (currentTex) scene.destroyTexture(currentTex);
-        currentTex = tex;
+    const stopTexture = streamVideoTexture(scene, video, (texture, changed) => {
+      if (changed) {
+        applyStereoMode(scene, texture, propsRef.current.stereoMode);
+        setViroBackgroundSphere(scene, parent, texture);
       }
-      scheduleNext();
-    };
-
-    const scheduleNext = () => {
-      if (cancelled) return;
-      const id = requestVideoFrame(video, uploadFrame);
-      if (id != null) vfcId = id;
-      else rafId = requestAnimationFrame(uploadFrame);
-    };
+    });
 
     const onEnded = () => propsRef.current.onFinish?.();
     const onErr = () => propsRef.current.onError?.(new Error(`video failed: ${url}`));
     video.addEventListener("ended", onEnded);
     video.addEventListener("error", onErr);
 
-    scene.setBackgroundRotation((rx * Math.PI) / 180, (ry * Math.PI) / 180, (rz * Math.PI) / 180);
-    scheduleNext();
+    setViroBackgroundRotation(scene, parent, [rx, ry, rz]);
 
     return () => {
-      cancelled = true;
-      if (rafId) cancelAnimationFrame(rafId);
-      if (vfcId) cancelVideoFrame(video, vfcId);
+      stopTexture();
+      stopEvents();
       video.removeEventListener("ended", onEnded);
       video.removeEventListener("error", onErr);
       video.pause();
       video.src = "";
       videoRef.current = null;
-      if (currentTex) scene.destroyTexture(currentTex);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url]);
+  }, [url, props.stereoMode]);
 
   // Live playback controls + rotation.
   useEffect(() => {
     const v = videoRef.current;
     if (!v) return;
     v.loop = props.loop ?? false;
-    v.muted = props.muted ?? false;
     if (props.volume != null) v.volume = props.volume;
-    if (props.paused ?? false) v.pause();
-    else v.play().catch((err) => propsRef.current.onError?.(err));
-  }, [props.paused, props.loop, props.muted, props.volume, url]);
+    if (props.paused ?? false) {
+      v.muted = props.muted ?? false;
+      v.pause();
+      return;
+    }
+    return playWhenAllowed(v, props.muted ?? false, (err) => propsRef.current.onError?.(err));
+  }, [props.paused, props.loop, props.muted, props.volume, url, props.stereoMode]);
 
   useEffect(() => {
-    scene.setBackgroundRotation((rx * Math.PI) / 180, (ry * Math.PI) / 180, (rz * Math.PI) / 180);
-  }, [scene, rx, ry, rz]);
+    setViroBackgroundRotation(scene, parent, [rx, ry, rz]);
+  }, [scene, parent, rx, ry, rz]);
 
   return null;
 }

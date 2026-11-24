@@ -374,8 +374,8 @@ export type ViroARHitTestResult = {
 };
 
 /**
- * Reference to an AR node created from a hit test result.
- * Used to track anchored nodes and access their properties.
+ * What `ViroARScene.createAnchoredNode` returns for the anchor it made. Nothing
+ * can be attached to it, and the transform is the one at creation.
  */
 export type ViroARNodeReference = {
   /** Unique identifier for the node */
@@ -387,7 +387,7 @@ export type ViroARNodeReference = {
   /** ID of the associated AR anchor */
   anchorId?: string;
 
-  /** Current transform of the anchored node */
+  /** Transform of the anchor when it was created */
   transform?: {
     position: Viro3DPoint;
     rotation: ViroRotation;
@@ -634,6 +634,71 @@ export type ViroScanDiagnostics = {
 };
 
 /**
+ * Result of loadVPSMap(). success is false when the bytes didn't parse as a
+ * supported map — truncated, empty, or an unsupported format/version.
+ */
+export type ViroVPSMapLoadResult = {
+  success: boolean;
+  error?: string;
+};
+
+/**
+ * One camera image for a VPS visual query (captureVPSQueryFrame()): the latest
+ * AR frame's luma plane as a base64 JPEG, in the camera sensor's native
+ * orientation, with the pinhole intrinsics of that image (pixels).
+ */
+export type ViroVPSQueryFrame = {
+  image: string;
+  width: number;
+  height: number;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  /**
+   * The camera's sensor pose when this frame was taken (16 numbers, opaque):
+   * what a server-mode fix for the image is paired with
+   * (reportVPSServerFix()). Absent from older native builds.
+   */
+  worldFromCamera?: number[];
+};
+
+export type ViroVPSQueryFrameResult =
+  | ({ success: true } & ViroVPSQueryFrame)
+  | { success: false; error: string };
+
+/**
+ * The latest continuous VPS localisation result against a map loaded with
+ * loadVPSMap(), polled on a timer — a stand-in for an onLocalized event;
+ * see getVPSLocalization().
+ */
+export type ViroVPSLocalizationResult = {
+  /** False when no ReactVision provider is configured. */
+  available: boolean;
+  /** True while a map is loaded (between loadVPSMap() and unloadVPSMap()), or a server-mode session runs. */
+  loaded?: boolean;
+  /** "server" during a server-mode session (startVPSServerSession()), else "device". */
+  mode?: "device" | "server";
+  /**
+   * True once the smoothed pose estimate has accepted at least one pair of
+   * agreeing localisation hits. renderPose is only present once this is true.
+   */
+  converged?: boolean;
+  /** Inlier count from the most recent raw localisation hit, whether or not it was accepted into the smoothed estimate. */
+  lastHitInliers?: number;
+  /** Reprojection RMS (pixels) from the most recent raw localisation hit. */
+  lastHitReprojRms?: number;
+  /**
+   * The smoothed T_map_world applied to the current camera pose, as 16
+   * comma-separated floats (column-major VROMatrix4f::getArray() order) —
+   * the same encoding resolveCloudAnchor()/finishScan() use elsewhere.
+   * Treat as opaque; only present when converged is true.
+   */
+  renderPose?: string;
+  error?: string;
+};
+
+/**
  * Result of snapshotWorldMeshToFile() (WS-C). filePath points at a local
  * cache file — pass it straight into rvUploadAsset() to persist it as a
  * cloud anchor asset.
@@ -765,6 +830,71 @@ export type ViroEarthTrackingState =
   | "Paused"
   | "Stopped"
   | "Localizing";
+
+/**
+ * State of an AR session recording. The same four values on every platform: the iOS bridge
+ * returns them directly and the Android bridge maps its Java enum onto them.
+ *
+ * Web is not in the list on purpose: ViroARSceneNavigator.web.tsx exposes no imperative API at
+ * all, so there is no getRecordingStatus to call there rather than one that answers "Unsupported".
+ */
+export type ViroRecordingStatus =
+  | "None"
+  | "Recording"
+  | "IOError"
+  | "Unsupported";
+
+/**
+ * Options of `ViroARSceneNavigator.startRecording()`.
+ */
+export type ViroRecordingOptions = {
+  /**
+   * Also record the device's depth (`depth/` PNGs and `depth` lines in session.jsonl). Needs
+   * the navigator's `depthCaptureEnabled` prop and a device that measures depth; without
+   * either, the recording is made without depth. A recording with more than about 54 minutes of
+   * depth cannot be uploaded: it needs two files per frame and the upload zip holds at most
+   * 65535 entries.
+   *
+   * @default false
+   */
+  depth?: boolean;
+  /**
+   * false writes session.jsonl only (pose-only mode), for a caller whose video already comes
+   * from startVideoRecording running in parallel. iOS only (fork).
+   *
+   * @default true
+   */
+  recordVideo?: boolean;
+  /**
+   * video.mp4's container rotation follows the interface orientation the take started in.
+   * false keeps the portrait 90. session.jsonl's header reports it as `video_rotation`.
+   * iOS only (fork).
+   *
+   * @default false
+   */
+  videoFollowsOrientation?: boolean;
+};
+
+/**
+ * What `ViroARSceneNavigator.stopRecording()` resolves to, once video.mp4, session.jsonl and
+ * any depth files are complete.
+ */
+export type ViroRecordingResult = {
+  /** True when every file was written and closed and at least one frame was recorded. */
+  success: boolean;
+  /** Why the recording failed. Set whenever `success` is false. */
+  error?: string;
+  /** Seconds from the first to the last recorded frame. */
+  durationSec: number;
+  /** Camera frames recorded, one `pose` line each in session.jsonl. */
+  frames: number;
+  /** Depth frames written under `depth/`; 0 for a recording without depth. */
+  depthFrames: number;
+  /** `pose` lines carrying a GPS fix. */
+  gpsFixes: number;
+  /** Size in bytes of every file the recording wrote, when known. */
+  bytes?: number;
+};
 
 /**
  * VPS (Visual Positioning System) availability at a location.

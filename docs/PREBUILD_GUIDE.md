@@ -1,5 +1,12 @@
 # ViroReact iOS Prebuild Guide
 
+> **Layout changed in 2.62.0 (upstream 3.1+).** iOS now ships `ios/dist/ViroRenderer/ViroKit.xcframework`
+> and `ios/dist/lib/ViroReact.xcframework`, each with a device and a simulator slice. Xcode build
+> phases stage each slice. The flat `ViroKit.framework`, `armv7_arm64`/`x86_64` folders and
+> `dist/lib/libViroReact.a` described below are gone. Use `npm run build:bridge` and the steps in
+> [NATIVE_RELEASE_2.62.0-rc.1.md](NATIVE_RELEASE_2.62.0-rc.1.md). Do not copy binaries by hand.
+
+
 This document describes how to build the `libViroReact.a` static library for iOS and package it for use in a consuming application (e.g., an Expo app).
 
 ## Prerequisites

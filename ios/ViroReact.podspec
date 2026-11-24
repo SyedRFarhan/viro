@@ -15,6 +15,8 @@ Pod::Spec.new do |s|
   s.ios.deployment_target = '18.0'
   s.visionos.deployment_target = '26.0'
 
+  s.resource_bundles = { 'ViroReact_privacy' => ['PrivacyInfo.xcprivacy'] }
+
   # visionOS: CompositorServices drives the immersive render loop.
   s.visionos.frameworks = ['Metal', 'MetalKit', 'CompositorServices', 'ARKit']
 
@@ -37,6 +39,9 @@ Pod::Spec.new do |s|
     'CoreVideo',
     'Photos',
   ]
+
+  # zlib: VRTARSceneNavigatorModule computes the CRC-32 of the VPS scan zip with crc32().
+  s.libraries = 'z'
 
   # Base source files. The top-level ios/*.{h,m,mm} pairs (VRT3DSceneNavigator,
   # VRTGeometry, VRTManagedAnimation, VRTUIImageWrapper, VRTVRSceneNavigator, ...)
@@ -99,8 +104,33 @@ Pod::Spec.new do |s|
   # xros at all. iOS still links the prebuilt one, so its implementation files must be kept out
   # of the compile or every symbol would be defined twice — once here, once in the archive.
   # Headers stay: 32 files import them, and public_header_files still needs them present.
-  if File.exist?(File.join(__dir__, 'dist/lib/libViroReact.a'))
-    ios_exclude_files += ['ViroReact/**/*.{m,mm}', '*.{m,mm}']
+  #
+  # The archive is only as current as its last rebuild, and a file added to ViroReact/ is not in
+  # it until someone rebuilds. Each file below compiles from source on iOS for as long as the
+  # archive lacks its class, and goes back to being excluded the moment a rebuild carries it, so
+  # there is never a missing view and never a duplicate symbol. The check is the Objective-C
+  # class symbol in the archive's string table. A view manager must stay next to its view: the
+  # manager references the view's class directly and links only with it.
+  # scripts/check-ios-bridge.sh reads this list, so keep it one quoted path per line.
+  archive_fallback_sources = [
+    # Added 2026-08 but never added to the Xcode target, so the rebuilds since skipped it and
+    # 3.0.2 shipped without the view ("View config not found for component VRTObjectDetectorView").
+    'ViroReact/Views/VRTObjectDetectorView.mm',
+    'ViroReact/Views/VRTObjectDetectorViewManager.mm',
+  ]
+
+  # The device and simulator slices are built from the same sources, so the device slice answers
+  # for both.
+  archive_path = File.join(__dir__, 'dist/lib/ViroReact.xcframework/ios-arm64/libViroReact.a')
+  if File.exist?(archive_path)
+    archive = File.binread(archive_path)
+    compiled_from_source = archive_fallback_sources.reject do |file|
+      archive.include?("_OBJC_CLASS_$_#{File.basename(file, '.mm')}")
+    end
+    # exclude_files wins over source_files in CocoaPods, so the exemption has to be made here,
+    # by excluding every bridge implementation file except the ones compiled from source.
+    bridge_sources = Dir.chdir(__dir__) { Dir.glob('ViroReact/**/*.{m,mm}') }
+    ios_exclude_files.concat(bridge_sources - compiled_from_source)
   end
 
   s.ios.exclude_files = ios_exclude_files
@@ -196,17 +226,21 @@ Pod::Spec.new do |s|
     'VRTUIImageWrapper.m',
   ]
 
-  if File.exist?(File.join(__dir__, 'dist/lib/libViroReact.a'))
-    s.ios.vendored_libraries = 'dist/lib/libViroReact.a'
+  if File.exist?(File.join(__dir__, 'dist/lib/ViroReact.xcframework'))
+    s.ios.vendored_frameworks = 'dist/lib/ViroReact.xcframework'
+    # React Native finds the bridge classes by name, so the app must link the archive with -ObjC
+    # or they are stripped. CocoaPods adds -ObjC for a vendored .a or static framework, but not
+    # for a static-library xcframework, so an app with use_frameworks! :linkage => :dynamic and
+    # no other static pod would link none of them.
+    s.ios.user_target_xcconfig = { 'OTHER_LDFLAGS' => '$(inherited) -ObjC' }
   end
 
   # React Native dependencies
   # 32 files in ViroReact import <ViroKit/ViroKit.h>, so this dependency was always real —
-  # it simply went undeclared. On iOS that is survivable: ViroKit is a plain framework and its
-  # headers land in Pods/Headers/Public early enough that the compile finds them anyway. On
-  # visionOS it ships as an xcframework, whose headers are staged by a build phase on the
-  # ViroKit target, and without a declared dependency Xcode has no reason to run that phase
-  # first — so every ViroKit import fails while the headers sit in the package, unextracted.
+  # it simply went undeclared. ViroKit ships as an xcframework, whose headers are staged by a
+  # build phase on the ViroKit target, and without a declared dependency Xcode has no reason to
+  # run that phase first — so every ViroKit import fails while the headers sit in the package,
+  # unextracted.
   s.dependency 'ViroKit'
   s.dependency 'React-Core'
 
@@ -215,12 +249,13 @@ Pod::Spec.new do |s|
   #   GCC_PREPROCESSOR_DEFINITIONS = $(inherited) VIRO_ONNXRUNTIME_AVAILABLE=1
   # Until then, VRTObjectDetectorView compiles with the camera pipeline active
   # and inference returning empty results.
+  onnx_defines = ''
   if File.exist?(File.join(__dir__, 'dist/Frameworks/onnxruntime.xcframework'))
+    onnx_defines = ' VIRO_ONNXRUNTIME_AVAILABLE=1'
     s.vendored_frameworks = [
-      'dist/ViroRenderer/ViroKit.framework',
+      'dist/ViroRenderer/ViroKit.xcframework',
       'dist/Frameworks/onnxruntime.xcframework'
     ]
-    onnx_preprocessor_definition = ' VIRO_ONNXRUNTIME_AVAILABLE=1'
   end
   # Fabric dependencies
   s.dependency 'React-RCTFabric'
@@ -243,13 +278,13 @@ Pod::Spec.new do |s|
       '"$(PODS_ROOT)/Headers/Public/ViroKit"',
       '"$(PODS_ROOT)/ViroKit/dist/include"',
       '"$(PODS_ROOT)/ViroKit/Headers"',
-      # visionOS ships ViroKit as an xcframework rather than a plain framework, and CocoaPods
-      # stages the selected slice's headers here. The paths above assume the older layout and
-      # resolve to nothing on xros, so without this every `#import <ViroKit/...>` in the VRT
-      # layer fails — the headers exist, they are just somewhere these paths never look.
+      # ViroKit ships as an xcframework rather than a plain framework, and CocoaPods stages the
+      # selected slice's headers here. The paths above assume the older layout and resolve to
+      # nothing, so without this every `#import <ViroKit/...>` in the VRT layer fails — the
+      # headers exist, they are just somewhere these paths never look.
       '"${PODS_XCFRAMEWORKS_BUILD_DIR}/ViroKit/Headers"'
     ].join(' '),
-    'GCC_PREPROCESSOR_DEFINITIONS' => "$(inherited) RCT_NEW_ARCH_ENABLED=1#{onnx_preprocessor_definition}",
+    'GCC_PREPROCESSOR_DEFINITIONS' => "$(inherited) RCT_NEW_ARCH_ENABLED=1#{onnx_defines}",
     'OTHER_CPLUSPLUSFLAGS' => '$(inherited) -std=c++17'
   }
 

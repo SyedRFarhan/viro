@@ -71,7 +71,10 @@ public class VRTARScene extends VRTScene implements ARScene.Listener {
     // Pending occlusion mode to apply when scene is ready
     private ARScene.OcclusionMode mPendingOcclusionMode = null;
     private boolean mPendingFrontCameraEnabled = false;
+    private boolean mPendingDepthCaptureEnabled = false;
     private boolean mSceneDidAppear = false;
+    // Written from ARCore's tracking callback, read by node anchor retries.
+    private volatile boolean mTrackingNormal = false;
 
     public VRTARScene(ReactContext reactContext) {
         super(reactContext);
@@ -178,6 +181,14 @@ public class VRTARScene extends VRTScene implements ARScene.Listener {
         }
     }
 
+    /** Asks for depth for recording once the scene's native side exists; repeating it is harmless. */
+    public void setDepthCaptureEnabled(boolean enabled) {
+        mPendingDepthCaptureEnabled = enabled;
+        if (mSceneDidAppear && !isTornDown() && mNativeScene instanceof ARScene) {
+            ((ARScene) mNativeScene).setDepthCaptureEnabled(enabled);
+        }
+    }
+
     public void setOcclusionMode(ARScene.OcclusionMode mode) {
         android.util.Log.i("ViroAR", "[OCCLUSION] VRTARScene.setOcclusionMode called with mode: " + mode);
         mPendingOcclusionMode = mode;
@@ -207,16 +218,25 @@ public class VRTARScene extends VRTScene implements ARScene.Listener {
             android.util.Log.i("ViroAR", "[OCCLUSION]   No pending occlusion mode to apply");
         }
 
+        if (mPendingDepthCaptureEnabled && !isTornDown() && mNativeScene instanceof ARScene) {
+            ((ARScene) mNativeScene).setDepthCaptureEnabled(true);
+        }
+
         // Apply front camera setting if it was requested before scene was ready
         if (mPendingFrontCameraEnabled && !isTornDown() && mNativeScene instanceof ARScene) {
             ((ARScene) mNativeScene).setFrontCameraEnabled(true);
         }
     }
 
+    public boolean isTrackingNormal() {
+        return mTrackingNormal;
+    }
+
     // -- ARSceneDelegate Implementation --
 
     @Override
     public void onTrackingUpdated(ARScene.TrackingState state, ARScene.TrackingStateReason reason) {
+        mTrackingNormal = state == ARScene.TrackingState.NORMAL;
         WritableMap returnMap = Arguments.createMap();
         returnMap.putInt("state", state.getId());
         returnMap.putInt("reason", reason.getId());

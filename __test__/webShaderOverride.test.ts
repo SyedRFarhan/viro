@@ -13,6 +13,8 @@
  * React renderer, which this package has no dev dependency for.
  */
 import {
+  applyARShadow,
+  applyRegistryMaterials,
   registerViroMaterials,
   createMaterialFromRegistry,
   deleteViroMaterials,
@@ -21,7 +23,7 @@ import { buildViroMaterialDefinition } from "../components/Studio/domain/materia
 import type { MaterialConfig } from "../components/Studio/domain/materialConfig";
 
 /** Records the C API calls a material build makes, standing in for the WASM module. */
-function fakeScene() {
+function fakeScene(effects = true) {
   const calls: Record<string, unknown[][]> = {};
   const record =
     (name: string) =>
@@ -42,7 +44,16 @@ function fakeScene() {
     setMaterialWritesToDepthBuffer: record("setMaterialWritesToDepthBuffer"),
     setMaterialReadsFromDepthBuffer: record("setMaterialReadsFromDepthBuffer"),
     addMaterialShaderModifier: record("addMaterialShaderModifier"),
+    setMaterialShaderUniformFloat: record("setMaterialShaderUniformFloat"),
+    setMaterialShaderUniformVec3: record("setMaterialShaderUniformVec3"),
     destroyMaterial: record("destroyMaterial"),
+    ...(effects && {
+      supportsMaterialEffects: true,
+      setMaterialAlpha: record("setMaterialAlpha"),
+      setMaterialBloomThreshold: record("setMaterialBloomThreshold"),
+      setMaterialColorWriteMask: record("setMaterialColorWriteMask"),
+      setMaterialChromaKey: record("setMaterialChromaKey"),
+    }),
   };
   return { scene, calls };
 }
@@ -67,8 +78,12 @@ afterAll(() => {
 });
 
 function build(config: MaterialConfig, name = NAME) {
-  const { scene, calls } = fakeScene();
-  registerViroMaterials({ [name]: buildViroMaterialDefinition(config) });
+  return buildDef(buildViroMaterialDefinition(config), name);
+}
+
+function buildDef(def: Record<string, unknown>, name = NAME, effects = true) {
+  const { scene, calls } = fakeScene(effects);
+  registerViroMaterials({ [name]: def });
   const handle = createMaterialFromRegistry(scene as never, name);
   return { handle, calls };
 }
@@ -140,5 +155,124 @@ describe("a Studio material_config reaching the web C API", () => {
     expect(calls.setMaterialBlendMode).toBeUndefined();
     expect(calls.setMaterialWritesToDepthBuffer).toBeUndefined();
     expect(calls.setMaterialDiffuseColor).toBeUndefined();
+  });
+});
+
+describe("alpha, bloom, colour write mask and chroma key on the web", () => {
+  test("a translucent material stops writing depth unless the config says otherwise", () => {
+    const { calls } = build({ lightingModel: "PBR", alpha: 0.5, blendMode: "Alpha" });
+    expect(calls.setMaterialAlpha?.[0]?.[1]).toBe(0.5);
+    expect(calls.setMaterialWritesToDepthBuffer).toEqual([[1, false]]);
+    deleteViroMaterials([NAME]);
+
+    const authored = build({ lightingModel: "PBR", alpha: 0.5, writesToDepthBuffer: true });
+    expect(authored.calls.setMaterialWritesToDepthBuffer).toEqual([[1, true]]);
+    deleteViroMaterials([NAME]);
+
+    const opaque = build({ lightingModel: "PBR", alpha: 1 });
+    expect(opaque.calls.setMaterialAlpha?.[0]?.[1]).toBe(1);
+    expect(opaque.calls.setMaterialWritesToDepthBuffer).toBeUndefined();
+  });
+
+  test("reads the bloom threshold, the mask names and the chroma key colour as native does", () => {
+    const { calls } = buildDef({
+      bloomThreshold: 0.2,
+      colorWriteMask: ["Red", "alpha"],
+      chromaKeyFilteringColor: "#00ff00",
+    });
+    expect(calls.setMaterialBloomThreshold?.[0]?.[1]).toBe(0.2);
+    expect(calls.setMaterialColorWriteMask?.[0]?.[1]).toBe(9);
+    expect(calls.setMaterialChromaKey).toHaveLength(1);
+    expect(calls.setMaterialAlpha).toBeUndefined();
+  });
+
+  test("Studio's null bloom threshold writes nothing", () => {
+    const { calls } = build({ lightingModel: "PBR", bloomThreshold: null });
+    expect(calls.setMaterialBloomThreshold).toBeUndefined();
+  });
+
+  test("an older renderer still builds the material, and says what it dropped", () => {
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    // An alpha of 1 draws the same there, so it is not worth a warning.
+    buildDef({ lightingModel: "PBR", alpha: 1 }, NAME, false);
+    expect(warn).not.toHaveBeenCalled();
+    deleteViroMaterials([NAME]);
+
+    const { handle, calls } = buildDef({ lightingModel: "PBR", alpha: 0.5, shininess: 3 }, NAME, false);
+    expect(handle).toBe(1);
+    expect(calls.setMaterialShininess?.[0]?.[1]).toBe(3);
+    // Opaque there, so it keeps writing depth.
+    expect(calls.setMaterialWritesToDepthBuffer).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("alpha"));
+    warn.mockRestore();
+  });
+});
+
+describe("a material's own uniforms on the web", () => {
+  test("Studio's list, with the time uniform its shaders read, is set at creation", () => {
+    const { calls } = build({
+      lightingModel: "Constant",
+      shaderModifiers: { surface: { uniforms: "uniform float time;", body: "_surface.alpha = time;" } },
+      materialUniforms: [{ name: "tint", type: "vec3", value: [1, 0, 0] }],
+    } as MaterialConfig);
+    expect(calls.setMaterialShaderUniformVec3).toEqual([[1, "tint", 1, 0, 0]]);
+    expect(calls.setMaterialShaderUniformFloat).toEqual([[1, "time", 0]]);
+  });
+
+  test("the map form under shaderUniforms is read too, as native reads it", () => {
+    const { calls } = buildDef({ shaderUniforms: { strength: { type: "float", value: 0.4 } } });
+    expect(calls.setMaterialShaderUniformFloat).toEqual([[1, "strength", 0.4]]);
+  });
+});
+
+describe("arShadowReceiver on the web", () => {
+  test("gives the material VROARShadow's lighting, depth and three modifiers", () => {
+    const { scene, calls } = fakeScene();
+    applyARShadow(scene as never, 7);
+    expect(calls.setMaterialLightingModel).toEqual([[7, 4]]);
+    expect(calls.setMaterialWritesToDepthBuffer).toEqual([[7, false]]);
+    expect(calls.addMaterialShaderModifier?.map((c) => c[1])).toEqual(["surface", "lightingModel", "fragment"]);
+    expect(calls.addMaterialShaderModifier?.[2]?.[2]).toContain("_output_color = vec4(0, 0, 0, 0);");
+  });
+});
+
+describe("applyRegistryMaterials", () => {
+  const scene = (withArray = true) => {
+    let next = 100;
+    const s: any = {
+      createMaterial: () => ++next,
+      setMaterialLightingModel: () => {},
+      setMaterialDiffuseColor: () => {},
+      setGeometryMaterial: jest.fn(),
+      destroyMaterial: () => {},
+    };
+    if (withArray) s.setGeometryMaterials = jest.fn(() => true);
+    return s;
+  };
+  beforeAll(() =>
+    registerViroMaterials({
+      faceA: { lightingModel: "Constant", diffuseColor: "#ff0000" },
+      faceB: { lightingModel: "Constant", diffuseColor: "#00ff00" },
+    }),
+  );
+  afterAll(() => deleteViroMaterials(["faceA", "faceB"]));
+
+  test("every name goes to the geometry at once", () => {
+    const s = scene();
+    expect(applyRegistryMaterials(s, 7, ["faceA", "faceB"])).toBe(true);
+    expect(s.setGeometryMaterials).toHaveBeenCalledWith(7, [expect.any(Number), expect.any(Number)]);
+    expect(s.setGeometryMaterial).not.toHaveBeenCalled();
+  });
+
+  test("a renderer without the array setter, or an unregistered name, keeps the first alone", () => {
+    const old = scene(false);
+    expect(applyRegistryMaterials(old, 7, ["faceA", "faceB"])).toBe(true);
+    expect(old.setGeometryMaterial).toHaveBeenCalledTimes(1);
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const s = scene();
+    expect(applyRegistryMaterials(s, 7, ["faceA", "missing"])).toBe(true);
+    expect(s.setGeometryMaterials).not.toHaveBeenCalled();
+    expect(s.setGeometryMaterial).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });

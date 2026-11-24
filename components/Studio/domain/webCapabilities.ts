@@ -54,9 +54,14 @@ export function webUnsupportedFeatures(
     features.push("tap to place");
   }
 
-  if (((scene.plane_detection as string) ?? "").toUpperCase() === "MANUAL") {
-    features.push("manual plane selection");
-  }
+  // The tracker has no depth or person segmentation. Without a camera feed (3d)
+  // there is nothing to occlude.
+  const occlusion = (sceneData.project?.occlusion_mode ?? "NONE").toUpperCase();
+  if (mode === "ar" && occlusion !== "NONE") features.push("occlusion");
+
+  // A bound scene's plane assets are in its VPS location's map frame, which a
+  // browser cannot track.
+  if (scene.vps_location_id) features.push("VPS location");
 
   return features;
 }

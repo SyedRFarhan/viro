@@ -4,11 +4,11 @@
  * the component tree via context. Scenes render their children as C-API-backed
  * nodes rather than native views.
  *
- * MVP scope: renders the initial scene; multi-scene push/pop navigation is a
- * follow-up (the API surface is stubbed so scenes can mount).
+ * Only the top scene of the navigation stack is mounted; native keeps the
+ * others, but nothing here can show them while they are covered.
  */
 import * as React from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   ViroWebRenderer,
   type ViroHandle,
@@ -19,13 +19,25 @@ import {
   ViroParentNodeContext,
 } from "./Web/ViroWebContext";
 import { resetMaterialCache } from "./Web/viroMaterialRegistry";
+import { useViroContextRestore } from "./Web/useViroContextRestore";
+import { defaultCameraView, installDefaultCamera, setCameraView } from "./Web/viroDrag";
+import { projectPoint, requireScene, unprojectPoint } from "./Web/viroProjection";
+import { useViroWebCapture } from "./Web/viroCapture";
+import { useViroUsagePing } from "./Utilities/ViroUsagePing";
 import {
   useViroRendererEffects,
   type ViroRendererEffectProps,
 } from "./Web/useViroRendererEffects";
+import {
+  jumpToScene,
+  popScenes,
+  pushScene,
+  replaceScene,
+  type WebSceneEntry,
+} from "./Web/webSceneStack";
 
 type Props = {
-  initialScene: { scene: React.ComponentType<any> };
+  initialScene: { scene: React.ComponentType<any>; passProps?: Record<string, unknown> };
   viroAppProps?: any;
   /**
    * How to load the WASM renderer assets. Required under bundlers that rewrite
@@ -50,11 +62,22 @@ const canvasStyle: React.CSSProperties = {
 };
 
 export function Viro3DSceneNavigator(props: Props) {
+  useViroUsagePing("3d", {
+    hdr_enabled: props.hdrEnabled,
+    pbr_enabled: props.pbrEnabled,
+    bloom_enabled: props.bloomEnabled,
+    shadows_enabled: props.shadowsEnabled,
+  });
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const capture = useViroWebCapture(canvasRef);
   const [renderer, setRenderer] = useState<ViroWebRenderer | null>(null);
   useViroRendererEffects(renderer, props);
   const [rootNode, setRootNode] = useState<ViroHandle>(0);
 
+  const generation = useViroContextRestore(renderer, () => {
+    setRenderer(null);
+    setRootNode(0);
+  });
   useEffect(() => {
     let cancelled = false;
     let created: ViroWebRenderer | null = null;
@@ -80,7 +103,17 @@ export function Viro3DSceneNavigator(props: Props) {
       created?.dispose();
       resetMaterialCache();
     };
-  }, []);
+  }, [generation]);
+
+  // What dragging casts its rays through, until a camera component takes over.
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!renderer || !canvas) return;
+    setCameraView(renderer.scene, defaultCameraView(canvas));
+    return () => setCameraView(renderer.scene, null);
+  }, [renderer]);
+  // What a released ViroCamera returns to.
+  useEffect(() => (renderer && rootNode ? installDefaultCamera(renderer.scene, rootNode) : undefined), [renderer, rootNode]);
 
   // Keep the renderer's viewport in sync with the canvas size (fixes aspect
   // distortion on layout/window resize). ResizeObserver catches container
@@ -94,17 +127,29 @@ export function Viro3DSceneNavigator(props: Props) {
     return () => observer.disconnect();
   }, [renderer]);
 
-  // Minimal sceneNavigator surface so scenes can mount (navigation is a follow-up).
+  const [history, setHistory] = useState<WebSceneEntry[]>(() =>
+    props.initialScene?.scene
+      ? [{ key: "initial", scene: props.initialScene.scene, passProps: props.initialScene.passProps }]
+      : [],
+  );
   const sceneNavigator = {
-    push: () => {},
-    pop: () => {},
-    popN: () => {},
-    jump: () => {},
-    replace: () => {},
+    push: (a?: unknown, b?: unknown) => setHistory((h) => pushScene(h, a, b)),
+    replace: (a?: unknown, b?: unknown) => setHistory((h) => replaceScene(h, a, b)),
+    jump: (a?: unknown, b?: unknown) => setHistory((h) => jumpToScene(h, a, b)),
+    pop: () => setHistory((h) => popScenes(h, 1)),
+    popN: (n: number) => setHistory((h) => popScenes(h, n)),
+    // Recentering re-zeroes a headset's yaw; there is no headset here.
+    recenterTracking: () => {},
+    project: async (point: number[]) => projectPoint(requireScene(renderer), point),
+    unproject: async (point: number[]) => unprojectPoint(requireScene(renderer), point),
+    takeScreenshot: capture.takeScreenshot,
+    startVideoRecording: capture.startVideoRecording,
+    stopVideoRecording: capture.stopVideoRecording,
     viroAppProps: props.viroAppProps ?? {},
   };
-
-  const SceneComponent = props.initialScene?.scene;
+  useImperativeHandle(props.ref, () => ({ sceneNavigator }));
+  const top = history[history.length - 1];
+  const SceneComponent = top?.scene;
 
   return (
     <div style={containerStyle}>
@@ -112,7 +157,12 @@ export function Viro3DSceneNavigator(props: Props) {
       {renderer && rootNode && SceneComponent ? (
         <ViroRendererContext.Provider value={renderer}>
           <ViroParentNodeContext.Provider value={rootNode}>
-            <SceneComponent sceneNavigator={sceneNavigator} {...props.viroAppProps} />
+            <SceneComponent
+              key={top.key}
+              sceneNavigator={sceneNavigator}
+              {...props.viroAppProps}
+              {...top.passProps}
+            />
           </ViroParentNodeContext.Provider>
         </ViroRendererContext.Provider>
       ) : null}

@@ -48,10 +48,9 @@ import {
   ViroSource,
 } from "../Types/ViroUtils";
 import { ViroBase } from "../ViroBase";
-import { ViroCamera } from "../ViroCamera";
 import { ViroTrackingStateConstants } from "../ViroConstants";
 import { ViroCommonProps } from "./ViroCommonProps";
-import { ViroOrbitCamera } from "components/ViroOrbitCamera";
+import { ViroActiveCameraTracker } from "../Utilities/ViroActiveCameraTracker";
 import { isQuest, isVisionOS } from "../Utilities/ViroPlatform";
 import { warnUnsupported } from "../Utilities/ViroUnsupported";
 import { markARSceneRoot } from "../VisionOS/ViroImmersiveSpaceGate";
@@ -61,6 +60,15 @@ const ViroCameraModule = withMissingModuleFallback(
   NativeModules.ViroCameraModule,
   "ViroCameraModule"
 );
+
+/**
+ * How a scene's tracking updates reach the `onTrackingUpdated` prop of the
+ * `ViroARSceneNavigator` rendering it. The value must stay the same function
+ * across renders, or every scene re-renders with the navigator.
+ */
+export const ViroARTrackingRelayContext = React.createContext<
+  (state: ViroTrackingState, reason: ViroTrackingReason) => void
+>(() => {});
 
 type Props = ViroCommonProps & {
   displayPointCloud?: {
@@ -113,8 +121,36 @@ type Props = ViroCommonProps & {
   onTrackingInitialized?: () => void;
 };
 
-export class ViroARScene extends ViroBase<Props> {
+type State = {
+  /**
+   * The React tag of the camera the scene draws from, or null for its default camera. It
+   * reaches the native scene as a prop rather than through `VRTCameraModule` so that a camera
+   * mounted between its siblings attaches: see `ViroActiveCameraTracker`.
+   */
+  activeCameraTag: number | null;
+};
+
+let warnedOnTrackingInitialized = false;
+
+export class ViroARScene extends ViroBase<Props, State> {
+  static contextType = ViroARTrackingRelayContext;
+  declare context: React.ContextType<typeof ViroARTrackingRelayContext>;
+  state: State = { activeCameraTag: null };
   onTrackingFirstInitialized = false;
+  _unmounting = false;
+
+  // One tracker for the component's life, so the context value is stable and the cameras do
+  // not re-render on every render of the scene.
+  _cameras = new ViroActiveCameraTracker((activeCameraTag) => {
+    // A camera unmounting with the whole scene still reports in; the scene is past rendering.
+    if (!this._unmounting) {
+      this.setState({ activeCameraTag });
+    }
+  });
+
+  componentWillUnmount() {
+    this._unmounting = true;
+  }
 
   _onCameraARHitTest = (
     event: NativeSyntheticEvent<ViroCameraARHitTestEvent>
@@ -222,11 +258,15 @@ export class ViroARScene extends ViroBase<Props> {
   _onTrackingUpdated = (
     event: NativeSyntheticEvent<ViroTrackingUpdatedEvent>
   ) => {
-    if (this.props.onTrackingUpdated) {
-      this.props.onTrackingUpdated(
-        event.nativeEvent.state,
-        event.nativeEvent.reason
-      );
+    try {
+      if (this.props.onTrackingUpdated) {
+        this.props.onTrackingUpdated(
+          event.nativeEvent.state,
+          event.nativeEvent.reason
+        );
+      }
+    } finally {
+      this.context?.(event.nativeEvent.state, event.nativeEvent.reason);
     }
 
     // TODO VIRO-3172: Remove in favor of deprecating onTrackingInitialized
@@ -359,20 +399,20 @@ export class ViroARScene extends ViroBase<Props> {
   };
 
   /**
-   * Create an AR anchor at the location of a hit test result.
+   * Create a native AR anchor at the location of a hit test result and return
+   * its id and starting transform.
    *
-   * This method creates a persistent AR anchor that will be tracked by the
-   * AR system. The anchor can be used to place virtual content that stays
-   * in place as the user moves around.
-   *
-   * The returned node reference can be passed to a ViroARNode component
-   * to attach 3D content (though ViroARNode is optional and not yet implemented).
+   * Nothing can be attached to this anchor: no component takes the returned
+   * reference, and its transform is not updated afterwards. To keep placed
+   * content in place, render it as a direct child of `ViroARScene` at the hit
+   * position; Viro anchors each direct child to a native anchor once tracking
+   * is normal.
    *
    * Note: Hit test results are only valid for 30 seconds. Call this method
    * soon after performing the hit test.
    *
    * @param hitResult The hit test result to create an anchor from
-   * @returns Promise resolving to an AR node reference, or null if failed
+   * @returns Promise resolving to the anchor's reference, or null if failed
    *
    * @example
    * ```tsx
@@ -384,8 +424,6 @@ export class ViroARScene extends ViroBase<Props> {
    *   const nodeRef = await arSceneRef.current.createAnchoredNode(results[0]);
    *
    *   if (nodeRef) {
-   *     // Store reference for later use
-   *     setAnchoredNodeRef(nodeRef);
    *     console.log('Anchor created:', nodeRef.anchorId);
    *   }
    * }
@@ -495,50 +533,25 @@ export class ViroARScene extends ViroBase<Props> {
     }
 
     if (this.props.onTrackingInitialized && !this.onTrackingFirstInitialized) {
-      console.warn(
-        "[Viro] ViroARScene.onTrackingInitialized() has been DEPRECATED. Please use onTrackingUpdated() instead."
-      );
+      if (!warnedOnTrackingInitialized) {
+        warnedOnTrackingInitialized = true;
+        console.warn(
+          "[Viro] ViroARScene.onTrackingInitialized() has been DEPRECATED. Please use onTrackingUpdated() instead."
+        );
+      }
     }
 
     return (
-      <ViroSceneContext.Provider
-        value={{
-          cameraDidMount: (camera: ViroCamera | ViroOrbitCamera) => {
-            if (camera.props.active) {
-              NativeModules.VRTCameraModule.setSceneCamera(
-                findNodeHandle(this),
-                findNodeHandle(camera)
-              );
-            }
-          },
-          cameraWillUnmount: (camera: ViroCamera | ViroOrbitCamera) => {
-            if (camera.props.active) {
-              NativeModules.VRTCameraModule.removeSceneCamera(
-                findNodeHandle(this),
-                findNodeHandle(camera)
-              );
-            }
-          },
-          cameraDidUpdate: (
-            camera: ViroCamera | ViroOrbitCamera,
-            active: boolean
-          ) => {
-            if (active) {
-              NativeModules.VRTCameraModule.setSceneCamera(
-                findNodeHandle(this),
-                findNodeHandle(camera)
-              );
-            } else {
-              NativeModules.VRTCameraModule.removeSceneCamera(
-                findNodeHandle(this),
-                findNodeHandle(camera)
-              );
-            }
-          },
-        }}
-      >
+      <ViroSceneContext.Provider value={this._cameras}>
         <VRTARScene
           {...this.props}
+          // Also makes React create this view's public instance as it mounts.
+          // Created later, by the first findNodeHandle(this), React DevTools
+          // (debug builds) keeps the unmounted scene's whole node tree.
+          ref={(component) => {
+            this._component = component;
+          }}
+          activeCameraTag={this.state.activeCameraTag}
           canHover={(this.props.onHover != undefined || this.props.onGaze != undefined)}
           canClick={
             this.props.onClick != undefined ||
@@ -630,6 +643,7 @@ var VRTARScene = requireNativeComponent<any>(
       pointCloudImage: true,
       pointCloudScale: true,
       pointCloudMaxPoints: true,
+      activeCameraTag: true,
     },
   }
 );

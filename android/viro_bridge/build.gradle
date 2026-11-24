@@ -1,5 +1,4 @@
 apply plugin: 'com.android.library'
-apply plugin: "kotlin-android"
 apply plugin: "com.facebook.react"
 
 // Check if the new architecture is enabled
@@ -8,7 +7,7 @@ def isNewArchitectureEnabled() {
 }
 
 android {
-    compileSdkVersion 36
+    compileSdk 36
     namespace "com.viromedia.bridge"
 
     buildFeatures {
@@ -16,11 +15,11 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 24
-        targetSdkVersion 33
+        minSdk 24
         versionCode 1
         versionName "1.0"
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        consumerProguardFiles 'consumer-rules.pro'
 
         // Add build config for New Architecture detection
         buildConfigField("boolean", "IS_NEW_ARCHITECTURE_ENABLED", isNewArchitectureEnabled().toString())
@@ -29,7 +28,7 @@ android {
     buildTypes {
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
@@ -118,7 +117,10 @@ dependencies {
 
     implementation 'androidx.appcompat:appcompat:1.0.0'
     testImplementation 'junit:junit:4.12'
-    implementation 'com.google.ar:core:1.43.0'
+    // compileOnly: the bridge compiles against the renderer's ARCore types but never
+    // ships ARCore itself. An app gets it from :arcore_client, which the Expo plugin
+    // adds only when xRMode includes AR.
+    compileOnly 'com.google.ar:core:1.43.0'
     // Required for ARCore Geospatial API
     implementation 'com.google.android.gms:play-services-location:21.0.1'
     implementation project(':gvr_common')
@@ -126,6 +128,8 @@ dependencies {
     implementation 'com.google.android.exoplayer:exoplayer:2.19.1'
     implementation 'com.google.protobuf.nano:protobuf-javanano:3.1.0'
     implementation 'androidx.localbroadcastmanager:localbroadcastmanager:1.1.0'
+    // VPS scan uploads. Also declared in react_viro/build.gradle, which ships this module's AAR to apps.
+    implementation 'androidx.work:work-runtime:2.9.1'
     implementation "com.facebook.fresco:fresco:3.1.3"
     implementation "com.facebook.fresco:imagepipeline:3.1.3"
     implementation "com.facebook.fresco:imagepipeline-okhttp3:3.1.3"
