@@ -43,4 +43,11 @@ try {
   console.error('prepack: scripts/check-ios-bridge.sh failed.');
   process.exit(1);
 }
+// The podspec must not compile a source on iOS whose class is already in the archive.
+try {
+  execFileSync('node', [join(root, 'scripts/check-ios-source-set.js')], { stdio: 'inherit' });
+} catch (e) {
+  console.error('prepack: scripts/check-ios-source-set.js failed.');
+  process.exit(1);
+}
 console.log('prepack: prebuilt bridge is fresh (' + have.slice(0, 12) + ').');

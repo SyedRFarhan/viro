@@ -70,9 +70,9 @@ Pod::Spec.new do |s|
   s.ios.source_files        = ios_only_source_files + ['*.{h,m,mm}']
 
   # Nine classes (VRT3DSceneNavigator, VRTGeometry, VRTManagedAnimation, VRTVRSceneNavigator and
-  # their managers) sit loose in ios/ rather than under ios/ViroReact/, so the pattern above never
-  # matches them. iOS does not notice: they are already compiled into the prebuilt libViroReact.a.
-  # visionOS has no prebuilt library, so without this the link fails on their symbols.
+  # their managers) sit loose in ios/ rather than under ios/ViroReact/. visionOS has no prebuilt
+  # library, so without this the link fails on their symbols. On iOS they compile from source only
+  # when there is no prebuilt archive; with one, the exclude list below removes them.
   s.visionos.source_files = ['*.{h,m,mm}']
   s.ios.public_header_files = header_files_array
 
@@ -129,7 +129,10 @@ Pod::Spec.new do |s|
     end
     # exclude_files wins over source_files in CocoaPods, so the exemption has to be made here,
     # by excluding every bridge implementation file except the ones compiled from source.
-    bridge_sources = Dir.chdir(__dir__) { Dir.glob('ViroReact/**/*.{m,mm}') }
+    # The loose ios/*.{m,mm} files count too: the fork adds them to s.ios.source_files for builds
+    # without an archive, and their classes are in the archive (2.62.0-rc.1 compiled them twice).
+    # scripts/check-ios-source-set.js checks the resolved iOS source set against the archive.
+    bridge_sources = Dir.chdir(__dir__) { Dir.glob('ViroReact/**/*.{m,mm}') + Dir.glob('*.{m,mm}') }
     ios_exclude_files.concat(bridge_sources - compiled_from_source)
   end
 

@@ -31,6 +31,7 @@
     "preharness": "npm run harness:assets",
     "audit:events": "node scripts/audit-events.cjs",
     "check:ios-bridge": "bash scripts/check-ios-bridge.sh",
+    "check:ios-source-set": "node scripts/check-ios-source-set.js",
     "build:bridge": "./scripts/build-bridge.sh",
     "prepack": "node scripts/check-prebuilt-bridge.js"
   },

@@ -40,6 +40,8 @@ for slice in ios-arm64 ios-arm64_x86_64-simulator; do
 done
 # Every source in the Xcode target, every view manager in the archive, slices agree.
 bash scripts/check-ios-bridge.sh
+# No iOS source the podspec compiles may duplicate a class in the archive.
+node scripts/check-ios-source-set.js
 node -e "const{bridgeSourceHash}=require('./scripts/bridge-hash');require('fs').writeFileSync('ios/dist/lib/.source-hash',bridgeSourceHash(process.cwd()))"
 echo "bridge rebuilt + stamped:"
 ls -la ios/dist/lib/ViroReact.xcframework/*/libViroReact.a
