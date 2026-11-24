@@ -8,8 +8,9 @@ Every native binary in the package was rebuilt from the merged sources in this r
 
 ## Package
 
-- Archive: `viro/syedfarhan-react-viro-2.62.0-rc.1.tgz` (212.2 MB, 4931 files, not committed).
-- sha256: `8dfab65ad9b90109ff492eebccbbc0a352f6dbb96be331d378d00482ece8dc50`
+- Archive: `viro/syedfarhan-react-viro-2.62.0-rc.1.tgz` (187.1 MB, 4928 files, not committed).
+- sha256: `5903845cce84fab20b89e52ca4f2e73097f79be8dc01dfb2e4a272b0ed9b672b`
+- Size limit: npm refused the first pack (212.2 MB) with `413 Payload Too Large`; 2.61.79-quest.3 at 199.5 MB was accepted. The `files` list now leaves out three files that nothing refers to: `bin/ViroFBX`, `android/viro_renderer/viro_renderer-release-upstream.aar` and `android/viro_renderer/viroreact-release.aar`. They stay in the repository.
 - Replaces the first pack (`9f60966a…d209834`), which failed to compile in the app: its podspec compiled the loose `ios/*.mm` bridge files on iOS although their classes are in `libViroReact.a`. Only the podspec and the checks changed; every binary is byte-identical to the first pack.
 - `prepack` passed: `prebuilt bridge is fresh (8a71253eea76)`, `check-ios-bridge.sh` printed `ok`, and `check-ios-source-set.js` found no iOS source that duplicates the archive.
 - Not published. Publish with:

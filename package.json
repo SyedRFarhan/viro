@@ -92,7 +92,10 @@
     "ios/dist",
     "ios/PrivacyInfo.xcprivacy",
     "ios/ViroReactUI.podspec",
-    "bin"
+    "bin",
+    "!bin/ViroFBX",
+    "!android/viro_renderer/viro_renderer-release-upstream.aar",
+    "!android/viro_renderer/viroreact-release.aar"
   ],
   "devDependencies": {
     "@babel/core": "^7.25.2",
