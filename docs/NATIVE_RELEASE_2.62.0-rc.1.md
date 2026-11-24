@@ -1,6 +1,6 @@
 # ReportCam native release 2.62.0-rc.1
 
-Prepared locally on 2026-11-23 from Viro `4b9897d9` and ViroCore `fa077af9` on `fork/reportcam`.
+Prepared locally on 2026-11-23 from Viro `9ef10f84` (podspec fix on top of the merge `4b9897d9`) and ViroCore `fa077af9` on `fork/reportcam`.
 Both are merges of upstream ReactVision 3.2.3 (Viro `7ef23875`, ViroCore `24e8440d`) into the fork.
 This package targets Expo 58 / React Native 0.88. The iOS bridge was built against React Native 0.88.1.
 
@@ -8,9 +8,10 @@ Every native binary in the package was rebuilt from the merged sources in this r
 
 ## Package
 
-- Archive: `viro/syedfarhan-react-viro-2.62.0-rc.1.tgz` (212.2 MB, 4930 files, not committed).
-- sha256: `9f60966a2760acd57cda5576a448495b9f13206caa6552b9723c07127d209834`
-- `prepack` passed: `prebuilt bridge is fresh (8a71253eea76)`, and `check-ios-bridge.sh` printed `ok`.
+- Archive: `viro/syedfarhan-react-viro-2.62.0-rc.1.tgz` (212.2 MB, 4931 files, not committed).
+- sha256: `8dfab65ad9b90109ff492eebccbbc0a352f6dbb96be331d378d00482ece8dc50`
+- Replaces the first pack (`9f60966a…d209834`), which failed to compile in the app: its podspec compiled the loose `ios/*.mm` bridge files on iOS although their classes are in `libViroReact.a`. Only the podspec and the checks changed; every binary is byte-identical to the first pack.
+- `prepack` passed: `prebuilt bridge is fresh (8a71253eea76)`, `check-ios-bridge.sh` printed `ok`, and `check-ios-source-set.js` found no iOS source that duplicates the archive.
 - Not published. Publish with:
 
 ```sh
@@ -102,7 +103,7 @@ The iOS deployment target stays 18.0 in the fork (upstream lowered it to 15.1). 
 - visionOS renderer: device arm64 and simulator arm64 + x86_64 built; the `ViroKit/ViroKit.h` forwarding header is present.
 - Android renderer: arm64-v8a and armeabi-v7a libraries, with the OpenXR loader and ARCore bridge. The arm64 renderer exports the fork's environment raycast JNI entry points and upstream's hand occlusion entry points.
 - Android bridge: Release build passed; the AAR contains `startRecordingWithOptions`.
-- `pod ipc spec` evaluates the archive's `ViroReact.podspec` (iOS 18.0, vendors `dist/lib/ViroReact.xcframework`, excludes all 128 bridge implementation files on iOS) and `ViroKit.podspec` (vendors `ViroKit.xcframework`).
+- `pod ipc spec` evaluates the archive's `ViroReact.podspec` (iOS 18.0, vendors `dist/lib/ViroReact.xcframework`, compiles no bridge `.m/.mm` on iOS: all files under `ios/ViroReact` and the loose `ios/*.{m,mm}` are excluded) and `ViroKit.podspec` (vendors `ViroKit.xcframework`).
 - Every `VRTARSceneNavigatorModule` call in `ViroARSceneNavigator.tsx` (98 methods) has the same argument count as the iOS `RCT_EXPORT_METHOD` and the Android `@ReactMethod`.
 - A fresh `npm run build` gives the same `dist/` as the packed one (no orphan files).
 - The only usage-ping sender is `ViroUsagePing.ts`.
@@ -114,6 +115,10 @@ The iOS deployment target stays 18.0 in the fork (upstream lowered it to 15.1). 
 - The visionOS bridge is not prebuilt. On visionOS the app compiles `ios/ViroReact` from source, as upstream does. That compile was not run here.
 - The simulator slices were built and checked by symbols only. No app was linked against them.
 - Android x86/x86_64 renderer ABIs are not built (same as 2.61.78).
+
+## Prepack checks
+
+`npm pack` runs `scripts/check-prebuilt-bridge.js`. It fails when a bridge slice is missing, when `.source-hash` does not match the bridge sources, when `scripts/check-ios-bridge.sh` fails, or when `scripts/check-ios-source-set.js` finds an iOS source (resolved with `pod ipc spec`: `source_files` minus `exclude_files`) whose class is already in `libViroReact.a`. The last check needs CocoaPods and Ruby. `npm run build:bridge` runs the same two checks.
 
 ## Merge notes
 
