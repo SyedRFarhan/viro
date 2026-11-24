@@ -36,7 +36,7 @@ iOS ships two xcframeworks, each with a device slice (`ios-arm64`) and a simulat
 
 An Xcode build phase stages each slice into its xcframework. The phase replaces only the slice it built and copies the other slice from disk. So always delete the xcframework before a rebuild. The old `ViroKit.framework`, `armv7_arm64`, `x86_64` and flat `ios/dist/lib/libViroReact.a` are removed.
 
-The iOS deployment target stays 18.0 in the fork (upstream lowered it to 15.1). The fork's camera zoom uses iOS 18 APIs, and ReportCam targets 18.0.
+The iOS deployment target stays 18.0 in the fork (upstream lowered it to 15.1). The fork's camera zoom uses iOS 18 APIs, and ReportCam targets 18.0. `ViroReact.podspec` says 18.0. `ViroKit.podspec` (from virocore) says 15.1 while its binary has minos 18.0; this was already so before (13.0 vs 18.0). The app's 18.0 target covers it.
 
 ## Rebuild order
 
@@ -102,6 +102,10 @@ The iOS deployment target stays 18.0 in the fork (upstream lowered it to 15.1). 
 - visionOS renderer: device arm64 and simulator arm64 + x86_64 built; the `ViroKit/ViroKit.h` forwarding header is present.
 - Android renderer: arm64-v8a and armeabi-v7a libraries, with the OpenXR loader and ARCore bridge. The arm64 renderer exports the fork's environment raycast JNI entry points and upstream's hand occlusion entry points.
 - Android bridge: Release build passed; the AAR contains `startRecordingWithOptions`.
+- `pod ipc spec` evaluates the archive's `ViroReact.podspec` (iOS 18.0, vendors `dist/lib/ViroReact.xcframework`, excludes all 128 bridge implementation files on iOS) and `ViroKit.podspec` (vendors `ViroKit.xcframework`).
+- Every `VRTARSceneNavigatorModule` call in `ViroARSceneNavigator.tsx` (98 methods) has the same argument count as the iOS `RCT_EXPORT_METHOD` and the Android `@ReactMethod`.
+- A fresh `npm run build` gives the same `dist/` as the packed one (no orphan files).
+- The only usage-ping sender is `ViroUsagePing.ts`.
 - The archive's iOS and Android binaries are byte-identical to the built files. The archive's `ViroVersion` is `2.62.0-rc.1` and the usage ping defaults to off.
 
 ## What was not verified
@@ -125,13 +129,14 @@ Off by default in the fork. The ping is sent only after the app calls `ViroTelem
 
 ## API changes the app must check
 
-Removed or renamed exports: none. `ViroARSceneNavigatorHandle` (the ref API) is unchanged. The `arSceneNavigator` object that scenes receive only gained methods.
+Removed or renamed exports: none (checked against `524b053`: `index.ts` exports, and exported names and type members in every TS file the fork changed). Exported native methods: only `startRecording` changed (below). `ViroARSceneNavigatorHandle` (the ref API) is unchanged. The `arSceneNavigator` object that scenes receive only gained methods.
 
 - `startRecording(outputDir, options?)`: options type is now `ViroRecordingOptions = { depth?, recordVideo?, videoFollowsOrientation? }`. Same fields as before plus `depth`. Calls with options now go through the native `startRecordingWithOptions`; a call without options uses the two-argument native `startRecording`.
 - `stopRecording()`: now resolves `ViroRecordingResult` = `{ success, error?, durationSec, frames, depthFrames, gpsFixes, bytes? }` once the files are complete. Before it resolved `{ success, error? }` at once. `success` is now false when no frame was recorded.
 - `getRecordingStatus()`: now typed `Promise<ViroRecordingStatus>` (same values).
 - `ViroNativeRef` is `HostInstance | null` (upstream 3.2.0).
-- `ViroARTrackingReasonConstants.TRACKING_REASON_RELOCALIZING = 5` is kept (fork); upstream dropped it.
+- `ViroARTrackingReasonConstants.TRACKING_REASON_RELOCALIZING = 5` is kept. It is fork-only (upstream never had it); the renderer still reports ARKit relocalizing as 5.
+- Layout: upstream now puts the caller's `style` on a plain `View` that wraps the native navigator. The native navigator fills that View. Check screens that style the navigator.
 - New navigator props from upstream: `depthCaptureEnabled`, `onTrackingUpdated`, deprecated `cloudAnchorProvider` / `geospatialAnchorProvider` (use `provider`).
 - New `ViroWorldMeshConfig` fields: `accumulate`, `voxelSize`, `maxMemoryMB`. New stats fields: `accumulated`, `source`.
 - New type export: `ViroARSceneNavigatorInstance` (the class behind the wrapper, for typing `arSceneNavigator`).
