@@ -41,7 +41,8 @@ import {
 } from "../Web/useViroPhysicsWorld";
 import { useViroSceneEvents } from "../Web/useViroNode";
 import { useViroLightEstimate, type ViroWebAmbientLight } from "../Web/viroLightEstimate";
-import { cameraView, rayAt } from "../Web/viroDrag";
+import { cameraView, rayAt, sessionCameraView } from "../Web/viroDrag";
+import { hitTestDepth, type ViroDepthHit } from "../Web/viroDepth";
 import { hitTestPlanes, planeHitResult, type ViroPlaneHit } from "../Web/viroHitTest";
 import {
   cameraOrientation,
@@ -95,8 +96,11 @@ type Props = {
 };
 
 export type ViroARSceneHandle = {
-  /** From a screen point in the canvas's device pixels, top-left origin. */
-  performARHitTestWithPoint: (x: number, y: number) => Promise<ViroPlaneHit[]>;
+  /**
+   * From a screen point in the canvas's device pixels, top-left origin. With a
+   * depth map the DepthPoint under it comes first, as on iOS, then the planes.
+   */
+  performARHitTestWithPoint: (x: number, y: number) => Promise<(ViroDepthHit | ViroPlaneHit)[]>;
   /** Along a direction from the camera. */
   performARHitTestWithRay: (ray: Vec3) => Promise<ViroPlaneHit[]>;
   /** Between two world points. */
@@ -228,7 +232,15 @@ export const ViroARScene = forwardRef<ViroARSceneHandle, Props>(function ViroARS
   const anchorsRef = useRef(anchors);
   anchorsRef.current = anchors;
   const planes = () => (session ? session.getPlanes().filter(detects) : anchorsRef.current);
-  const hitAt = (x: number, y: number): ViroPlaneHit[] => {
+  const depthAt = (x: number, y: number): ViroDepthHit[] => {
+    const { width, height } = renderer.canvasSize;
+    const view = session ? sessionCameraView(session, renderer.canvasElement) : cameraView(renderer.scene);
+    if (!view || !width || !height) return [];
+    const { clientWidth, clientHeight } = view.element;
+    const hit = hitTestDepth(renderer, view, session, (x * clientWidth) / width, (y * clientHeight) / height);
+    return hit ? [hit] : [];
+  };
+  const planesAt = (x: number, y: number): ViroPlaneHit[] => {
     const { width, height } = renderer.canvasSize;
     if (session) {
       const byId = new Map(planes().map((p) => [p.id, p]));
@@ -243,6 +255,7 @@ export const ViroARScene = forwardRef<ViroARSceneHandle, Props>(function ViroARS
     const ray = rayAt(view, rect.left + (x * rect.width) / width, rect.top + (y * rect.height) / height);
     return hitTestPlanes(anchorsRef.current, ray.origin, ray.dir);
   };
+  const hitAt = (x: number, y: number) => [...depthAt(x, y), ...planesAt(x, y)];
   // A session's pose even under a ViroCamera, whose view the web cannot read in AR.
   const cameraNow = (): ViroWebCameraOrientation | null => {
     if (!session) return cameraOrientation(renderer.scene);

@@ -48,6 +48,8 @@ import {
   useViroRendererEffects,
   type ViroRendererEffectProps,
 } from "../Web/useViroRendererEffects";
+import { attachPlaybackDepth, setOcclusionMode, type ViroPlaybackDepth } from "../Web/viroDepth";
+import type { ViroOcclusionMode } from "./ViroARSceneNavigator";
 import {
   attachVirtualCamera,
   virtualAnchors,
@@ -82,9 +84,11 @@ type ArOptions = Partial<
     | "maxPlanes"
     | "renderWhileLimited"
     | "hideContentWhenLost"
-    | "playback"
   >
->;
+> & {
+  /** A recording to replay; `depth` gives each frame's depth map, for `occlusionMode` and hit tests. */
+  playback?: ViroArSessionOptions["playback"] & { depth?: ViroPlaybackDepth };
+};
 
 type Props = {
   initialScene: { scene: React.ComponentType<any> };
@@ -132,6 +136,13 @@ type Props = {
   onTrackingUpdated?: (state: number, reason: number) => void;
   /** "Low" asks the camera for 640x480 unless arOptions sets the feed size. */
   videoQuality?: "High" | "Low";
+  /**
+   * "depthBased" hides content behind real surfaces, as on native. The browser
+   * measures no depth: it comes from `arOptions.playback.depth`, or from the host
+   * through `setDepthMap` (components/Web/viroDepth). Without any, nothing is
+   * hidden. "peopleOnly" is not supported on the web.
+   */
+  occlusionMode?: ViroOcclusionMode;
   /** Accepted for parity; the web cannot turn the camera's autofocus off. */
   autofocus?: boolean;
   /** Accepted for parity; the web tracker aligns to gravity only. */
@@ -313,6 +324,10 @@ export function ViroARSceneNavigator(props: Props) {
     return () => observer.disconnect();
   }, [renderer]);
 
+  useEffect(() => {
+    if (renderer) setOcclusionMode(renderer, props.occlusionMode);
+  }, [renderer, props.occlusionMode]);
+
   const virtualOn = virtual !== null;
   useEffect(() => {
     const container = containerRef.current;
@@ -401,6 +416,8 @@ export function ViroARSceneNavigator(props: Props) {
         setStarting(false);
       },
     });
+    const playbackDepth = props.arOptions?.playback?.depth;
+    if (playbackDepth) attachPlaybackDepth(renderer, session, playbackDepth);
     sessionRef.current = session;
     // start() rejects when it cannot start, having already called onError with
     // the reason. Swallow the rejection here rather than letting it escape an
