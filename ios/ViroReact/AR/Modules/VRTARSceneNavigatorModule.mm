@@ -135,10 +135,30 @@ RCT_EXPORT_MODULE()
     return RCTGetUIManagerQueue();
 }
 
+// React Native checks the argument count of a bridge call, so the call without options and
+// the one with them are two methods, as with startRecording.
 RCT_EXPORT_METHOD(startVideoRecording:(nonnull NSNumber *)reactTag
                              fileName:(NSString *)fileName
                      saveToCameraRoll:(BOOL)saveToCameraRoll
                               callback:(RCTResponseSenderBlock)callback) {
+    [self rv_startVideoRecording:reactTag fileName:fileName saveToCameraRoll:saveToCameraRoll
+                         options:nil callback:callback];
+}
+
+RCT_EXPORT_METHOD(startVideoRecordingWithOptions:(nonnull NSNumber *)reactTag
+                                        fileName:(NSString *)fileName
+                                saveToCameraRoll:(BOOL)saveToCameraRoll
+                                         options:(NSDictionary *)options
+                                        callback:(RCTResponseSenderBlock)callback) {
+    [self rv_startVideoRecording:reactTag fileName:fileName saveToCameraRoll:saveToCameraRoll
+                         options:options callback:callback];
+}
+
+- (void)rv_startVideoRecording:(NSNumber *)reactTag
+                      fileName:(NSString *)fileName
+              saveToCameraRoll:(BOOL)saveToCameraRoll
+                       options:(NSDictionary *)options
+                      callback:(RCTResponseSenderBlock)callback {
     [self rv_withViewForTag:reactTag block:^(RCTViewRegistry *viewRegistry) {
         @try {
             VRTView *view = (VRTView *)RCTPaperViewOrCurrentView([viewRegistry viewForReactTag:reactTag]);
@@ -157,7 +177,7 @@ RCT_EXPORT_METHOD(startVideoRecording:(nonnull NSNumber *)reactTag
                 return;
             }
             
-            [component startVideoRecording:fileName saveToCameraRoll:saveToCameraRoll onError:callback];
+            [component startVideoRecording:fileName saveToCameraRoll:saveToCameraRoll options:options onError:callback];
         } @catch (NSException *exception) {
             RCTLogError(@"Error starting video recording: %@", exception.reason);
             callback(@[@(3)]); // Error code 3: Exception
@@ -620,6 +640,23 @@ RCT_EXPORT_METHOD(isRecordingSupported:(nonnull NSNumber *)reactTag
         BOOL supported = [view isKindOfClass:[VRTARSceneNavigator class]] &&
                          [(VRTARSceneNavigator *)view isRecordingSupported:depth];
         resolve(@(supported));
+    }];
+}
+
+// Needs no mounted view: the formats are the phone's, not a session's.
+RCT_EXPORT_METHOD(getSupportedVideoFormats:(RCTPromiseResolveBlock)resolve
+                                    reject:(RCTPromiseRejectBlock)reject) {
+    resolve(VROARSessioniOS::getSupportedVideoFormats());
+}
+
+RCT_EXPORT_METHOD(getActiveVideoFormat:(nonnull NSNumber *)reactTag
+                               resolve:(RCTPromiseResolveBlock)resolve
+                                reject:(RCTPromiseRejectBlock)reject) {
+    [self rv_withViewForTag:reactTag block:^(RCTViewRegistry *viewRegistry) {
+        VRTView *view = (VRTView *)RCTPaperViewOrCurrentView([viewRegistry viewForReactTag:reactTag]);
+        NSDictionary *format = [view isKindOfClass:[VRTARSceneNavigator class]]
+            ? [(VRTARSceneNavigator *)view activeVideoFormat] : nil;
+        resolve(format ?: (id)[NSNull null]);
     }];
 }
 

@@ -363,6 +363,7 @@ import { ViroVRSceneNavigator } from "./components/ViroVRSceneNavigator";
 import { ViroXRSceneNavigator } from "./components/ViroXRSceneNavigator";
 import { Viro3DSceneNavigator } from "./components/Viro3DSceneNavigator";
 import { hasOpenXRSupport, isQuest } from "./components/Utilities/ViroPlatform";
+import { getSupportedARVideoFormats } from "./components/AR/ViroARVideoFormats";
 import { useAnySourceHover } from "./components/Utilities/useAnySourceHover";
 import { useAnySourcePressed } from "./components/Utilities/useAnySourcePressed";
 import { ViroTextStyle } from "./components/Styles/ViroTextStyle";
@@ -457,6 +458,8 @@ import {
   ViroRecordingStatus,
   ViroRecordingOptions,
   ViroCaptureConditions,
+  ViroVideoRecordingOptions,
+  ViroARVideoFormat,
   ViroRecordingResult,
   ViroVPSAvailability,
   ViroGeospatialAnchorType,
@@ -762,6 +765,7 @@ export {
   polarToCartesian,
   polarToCartesianActual,
   isARSupportedOnDevice,
+  getSupportedARVideoFormats,
   requestRequiredPermissions,
   checkPermissions,
   latLngToMercator,
@@ -854,6 +858,8 @@ export {
   ViroRecordingStatus,
   ViroRecordingOptions,
   ViroCaptureConditions,
+  ViroVideoRecordingOptions,
+  ViroARVideoFormat,
   ViroRecordingResult,
   ViroVPSAvailability,
   ViroGeospatialAnchorType,

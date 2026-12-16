@@ -42,6 +42,8 @@
 @property (nonatomic, copy, nullable) RCTDirectEventBlock onExitViro;
 @property (nonatomic, assign) BOOL autofocus;
 @property (nonatomic, copy) NSString *videoQuality;
+// One of VROARSessioniOS::getSupportedVideoFormats(), by id. Wins over videoQuality.
+@property (nonatomic, copy) NSString *videoFormatId;
 @property (nonatomic, assign) NSInteger numberOfTrackedImages;
 @property (nonatomic, readwrite) BOOL hdrEnabled;
 @property (nonatomic, readwrite) BOOL pbrEnabled;
@@ -209,9 +211,15 @@ typedef void (^ScanWaveCompletionHandler)(BOOL success, NSString * _Nullable err
 
 #pragma mark - Media Capture Methods
 
+// options (ViroVideoRecordingOptions): bitrate (bits per second) and burnInObjects (NO records
+// the camera picture without anything the scene draws). nil keeps the defaults.
 - (void)startVideoRecording:(NSString *)fileName
            saveToCameraRoll:(BOOL)saveToCameraRoll
+                    options:(NSDictionary * _Nullable)options
                     onError:(RCTResponseSenderBlock)onError;
+
+// The camera format the AR session runs with, or nil before there is one.
+- (NSDictionary * _Nullable)activeVideoFormat;
 
 - (void)stopVideoRecordingWithHandler:(VROViewWriteMediaFinishBlock)completionHandler;
 

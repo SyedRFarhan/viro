@@ -939,6 +939,41 @@ export type ViroRecordingOptions = {
 };
 
 /**
+ * Options of `startVideoRecording()`, the recorder that has sound. iOS only (fork); elsewhere
+ * they are ignored with a warning.
+ */
+export type ViroVideoRecordingOptions = {
+  /**
+   * Video bitrate in bits per second.
+   *
+   * @default 11000000
+   */
+  bitrate?: number;
+  /**
+   * Whether the objects the scene draws are in the video. false records the camera picture
+   * alone, framed and zoomed as on screen, with the same sound.
+   *
+   * @default true
+   */
+  burnInObjects?: boolean;
+};
+
+/** A camera format of this phone, from `getSupportedARVideoFormats()`. */
+export type ViroARVideoFormat = {
+  /** What the navigator's `videoFormatId` takes. Stable for one phone model and iOS version. */
+  id: string;
+  /** Size of the camera image, in the sensor's landscape orientation. */
+  width: number;
+  height: number;
+  framesPerSecond: number;
+  /** The lens, as AVFoundation names it: "AVCaptureDeviceTypeBuiltInWideAngleCamera" and so on. */
+  captureDeviceType: string;
+  videoHDRSupported: boolean;
+  /** ARKit recommends this format for `takeHighResolutionPhoto()` and `stills`. */
+  recommendedForHighResolutionCapture: boolean;
+};
+
+/**
  * The camera's conditions for a scan at the last frame, from
  * `ViroARSceneNavigator.getCaptureConditions()`: use it to tell the user to add light or
  * move slower while recording. Fields the platform cannot give are left out.

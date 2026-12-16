@@ -76,6 +76,8 @@ import {
   ViroRecordingStatus,
   ViroRecordingOptions,
   ViroCaptureConditions,
+  ViroVideoRecordingOptions,
+  ViroARVideoFormat,
   ViroRecordingResult,
   ViroGeospatialPoseResult,
   ViroVPSAvailabilityResult,
@@ -272,6 +274,14 @@ type Props = ViewProps & {
    * thermally); "Low" = the smallest format.
    */
   videoQuality?: "High" | "Medium" | "Low";
+
+  /**
+   * The camera format, and with it the lens, by the `id` of one of
+   * `getSupportedARVideoFormats()`. Wins over `videoQuality`. Without it, or with an id this
+   * phone does not have, `videoQuality` decides. Changing it restarts the camera without
+   * resetting tracking. iOS only (fork).
+   */
+  videoFormatId?: string;
   numberOfTrackedImages?: number;
   viroAppProps?: any; // TODO: what is the type of this?
   /**
@@ -694,13 +704,36 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
    * @param fileName - name of the file (without extension)
    * @param saveToCameraRoll - whether or not the file should also be saved to the camera roll
    * @param onError - callback function that accepts an errorCode.
+   * @param options - bit rate, and whether the scene's objects are in the video. iOS only (fork).
    */
   _startVideoRecording = (
     fileName: string,
     saveToCameraRoll: boolean,
     // TODO: What are the errorCodes? make a type for this
-    onError: (errorCode: number) => void
+    onError: (errorCode: number) => void,
+    options?: ViroVideoRecordingOptions
   ) => {
+    // As with startRecording: only a call that changes something uses the method with options.
+    const nativeOptions: { [key: string]: boolean | number } = {};
+    if (typeof options?.bitrate === "number" && options.bitrate > 0) {
+      nativeOptions.bitrate = Math.round(options.bitrate);
+    }
+    if (options?.burnInObjects === false) nativeOptions.burnInObjects = false;
+    if (Object.keys(nativeOptions).length > 0) {
+      if (NativeModules.VRTARSceneNavigatorModule?.startVideoRecordingWithOptions != null) {
+        ViroARSceneNavigatorModule.startVideoRecordingWithOptions(
+          findNodeHandle(this._component),
+          fileName,
+          saveToCameraRoll,
+          nativeOptions,
+          onError
+        );
+        return;
+      }
+      console.warn(
+        "[Viro] startVideoRecording options are not available on this platform; recording with the defaults."
+      );
+    }
     ViroARSceneNavigatorModule.startVideoRecording(
       findNodeHandle(this._component),
       fileName,
@@ -1361,6 +1394,19 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
       return { valid: false };
     }
     return await ViroARSceneNavigatorModule.getCaptureConditions(
+      findNodeHandle(this._component)
+    );
+  };
+
+  /**
+   * The camera format the AR session runs with, or null when there is none to report. Use it to
+   * check that a `videoFormatId` took effect. iOS only (fork).
+   */
+  _getActiveVideoFormat = async (): Promise<ViroARVideoFormat | null> => {
+    if (NativeModules.VRTARSceneNavigatorModule?.getActiveVideoFormat == null) {
+      return null;
+    }
+    return await ViroARSceneNavigatorModule.getActiveVideoFormat(
       findNodeHandle(this._component)
     );
   };
@@ -2847,6 +2893,7 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     stopScanCapture: this._stopScanCapture,
     getRecordingStatus: this._getRecordingStatus,
     getCaptureConditions: this._getCaptureConditions,
+    getActiveVideoFormat: this._getActiveVideoFormat,
     isRecordingSupported: this._isRecordingSupported,
     takeScreenshot: this._takeScreenshot,
     takeHighResolutionPhoto: this._takeHighResolutionPhoto,
@@ -2966,6 +3013,7 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     stopScanCapture: this._stopScanCapture,
     getRecordingStatus: this._getRecordingStatus,
     getCaptureConditions: this._getCaptureConditions,
+    getActiveVideoFormat: this._getActiveVideoFormat,
     isRecordingSupported: this._isRecordingSupported,
     takeScreenshot: this._takeScreenshot,
     takeHighResolutionPhoto: this._takeHighResolutionPhoto,

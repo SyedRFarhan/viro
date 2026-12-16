@@ -205,6 +205,27 @@ static __weak VRTARSceneNavigator *sActiveNavigator = nil;
     }
 }
 
+- (void)setVideoFormatId:(NSString *)videoFormatId {
+    _videoFormatId = [videoFormatId copy];
+    if (_vroView) {
+        [self applyVideoFormatId];
+    }
+}
+
+- (void)applyVideoFormatId {
+    std::shared_ptr<VROARSession> arSession = [(VROViewAR *)_vroView getARSession];
+    std::shared_ptr<VROARSessioniOS> sessioniOS = std::dynamic_pointer_cast<VROARSessioniOS>(arSession);
+    if (sessioniOS) {
+        sessioniOS->setVideoFormatId(_videoFormatId);
+    }
+}
+
+- (NSDictionary *)activeVideoFormat {
+    std::shared_ptr<VROARSession> arSession = _vroView ? [(VROViewAR *)_vroView getARSession] : nullptr;
+    std::shared_ptr<VROARSessioniOS> sessioniOS = std::dynamic_pointer_cast<VROARSessioniOS>(arSession);
+    return sessioniOS ? sessioniOS->getActiveVideoFormat() : nil;
+}
+
 #pragma mark - View Transform Zoom
 
 - (void)setViewZoom:(float)zoomFactor {
@@ -435,6 +456,8 @@ static __weak VRTARSceneNavigator *sActiveNavigator = nil;
 
         std::shared_ptr<VROARSession> arSession = [viewAR getARSession];
         arSession->setAutofocus(_autofocus);
+        // Before the quality, which a chosen format overrides.
+        [self applyVideoFormatId];
         arSession->setVideoQuality(_vroVideoQuality);
         arSession->setNumberOfTrackedImages(_numberOfTrackedImages);
 
@@ -689,8 +712,14 @@ static __weak VRTARSceneNavigator *sActiveNavigator = nil;
 
 - (void)startVideoRecording:(NSString *)fileName
            saveToCameraRoll:(BOOL)saveToCameraRoll
+                    options:(NSDictionary *)options
                     onError:(RCTResponseSenderBlock)onError {
     VROViewAR *viewAR = (VROViewAR *) _vroView;
+    // Set on every start, so a take without options never inherits the last one's.
+    NSNumber *bitrate = [options[@"bitrate"] isKindOfClass:[NSNumber class]] ? options[@"bitrate"] : nil;
+    NSNumber *burnInObjects = [options[@"burnInObjects"] isKindOfClass:[NSNumber class]] ? options[@"burnInObjects"] : nil;
+    [viewAR setVideoRecordingBitrate:(bitrate ? (int)MIN(MAX([bitrate doubleValue], 0), 200000000) : 0)
+                       burnInObjects:(burnInObjects ? [burnInObjects boolValue] : YES)];
     void (^errorBlock)(NSInteger) = ^(NSInteger errorCode) {
         onError(@[@(errorCode)]);
     };
@@ -4169,6 +4198,14 @@ static VROMatrix4f rvParseMatrixCsv(NSString *csv) {
     } else {
         // Fallback to defaults from instance properties
         newConfig.autoFocusEnabled = _autofocus;
+    }
+
+    // A video format the app chose survives the load; without one, ARKit picks, as before.
+    std::shared_ptr<VROARSessioniOS> formatSession =
+        std::dynamic_pointer_cast<VROARSessioniOS>([(VROViewAR *)_vroView getARSession]);
+    if (formatSession && formatSession->hasChosenVideoFormat() &&
+        [session.configuration isKindOfClass:[ARWorldTrackingConfiguration class]]) {
+        newConfig.videoFormat = ((ARWorldTrackingConfiguration *)session.configuration).videoFormat;
     }
 
     newConfig.initialWorldMap = worldMap;
