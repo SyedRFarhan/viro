@@ -34,6 +34,7 @@
 #include "VROARMeshAnchor.h"
 #include <ARKit/ARKit.h>
 #include <AVFoundation/AVFoundation.h>
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -125,6 +126,27 @@ public:
       return false;
     }
     void setVideoQuality(VROVideoQuality quality);
+
+    /*
+     The camera formats this phone offers world tracking, one dictionary each: id, width,
+     height, framesPerSecond, captureDeviceType (the lens), videoHDRSupported and
+     recommendedForHighResolutionCapture. Empty on the simulator.
+     */
+    static NSArray<NSDictionary *> *getSupportedVideoFormats();
+
+    /*
+     Choose one of those formats by its id. It then wins over setVideoQuality(), also when the
+     configuration is rebuilt. nil, an empty id, or one this phone does not have goes back to
+     the video quality.
+     */
+    void setVideoFormatId(NSString *formatId);
+
+    /*
+     Whether a chosen format is in use, and the format the session is configured with
+     (nil when there is none to report).
+     */
+    bool hasChosenVideoFormat() const;
+    NSDictionary *getActiveVideoFormat() const;
     void setVisionModel(std::shared_ptr<VROVisionModel> visionModel);
 
     /*
@@ -313,6 +335,7 @@ public:
     using VROARSession::stopRecording;
     void stopRecording(std::function<void(const VROARRecordingResult &result)> onStopped) override;
     VROARRecordingStatus getRecordingStatus() const override;
+    VROARCaptureConditions getCaptureConditions() const override;
 
     /*
      Internal methods.
@@ -357,6 +380,37 @@ private:
     ARConfiguration *_sessionConfiguration;
     VROARKitSessionDelegate *_delegateAR;
     std::unique_ptr<VROARSessionRecorderIOS> _recorder;
+
+    /*
+     Capture conditions (exposure, light, tracking, turning speed), updated every
+     frame on the AR thread and read from any thread.
+     */
+    VROARCaptureMonitor _captureMonitor;
+    mutable std::mutex _captureMutex;
+
+    /*
+     The recording's exposure cap and torch were set on the camera, and must be
+     reset when it stops.
+     */
+    bool _captureSettingsApplied = false;
+
+    /*
+     High-resolution stills while recording: one in flight at a time, the next once
+     the camera has moved or turned enough since the last.
+     */
+    std::atomic<bool> _stillInFlight{false};
+    bool _hasLastStill = false;
+    VROMatrix4f _lastStillTransform;
+    double _lastStillTime = 0;
+
+    /*
+     Sets (or, with 0 and false, resets) the primary camera's exposure cap and
+     torch through ARKit's configurable capture device. iOS 16 and later.
+     */
+    void applyCaptureSettings(double maxExposureSeconds, bool torch);
+    double currentISO() const;
+    void updateCaptureConditions(ARFrame *frame, double iso);
+    void maybeCaptureStill(ARFrame *frame);
 
 #if __IPHONE_OS_VERSION_MAX_ALLOWED >= 110300
     NSMutableSet<ARReferenceImage *> *_arKitImageDetectionSet;
@@ -588,6 +642,16 @@ private:
     ARWorldMap *_capturedWorldMap;
 
     void updateTrackingType(VROTrackingType trackingType);
+
+    /*
+     The app's chosen video format (see setVideoFormatId) and the last video quality asked
+     for, to go back to.
+     */
+    NSString *_chosenVideoFormatId = nil;
+    VROVideoQuality _videoQuality = VROVideoQuality::High;
+    bool _videoQualityRequested = false;
+    ARVideoFormat *findChosenVideoFormat() const;
+    void forgetChosenVideoFormat(NSException *reason);
     void initializeMonocularDepthEstimator(NSString *modelPath);
     void loadMonocularDepthEstimatorAsync();
     static NSString *bundledMonocularDepthModelPath();
