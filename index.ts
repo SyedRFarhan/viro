@@ -51,6 +51,10 @@ import {
   normaliseJoinCode,
 } from "./components/AR/ViroColocationRooms";
 import { ViroReplicationClient } from "./components/AR/ViroReplication";
+import {
+  ViroPhysicsReplicator,
+  extrapolatePhysicsSample,
+} from "./components/AR/ViroPhysicsReplication";
 import { useViroReplicatedState } from "./components/hooks/useViroReplicatedState";
 import {
   useViroSmoothedEntities,
@@ -170,6 +174,10 @@ export type {
   ViroAnimationDict,
   ViroRegisterableAnimation,
 } from "./components/Animation/ViroAnimations";
+export type {
+  PlayAnimationOptions,
+  StopAnimationOptions,
+} from "./components/ViroGameLoopUtils";
 export type { ViroARCloudAnchorProps } from "./components/AR/ViroARCloudAnchor";
 export type { ViroSharedFrameProps } from "./components/AR/ViroSharedFrame";
 export type {
@@ -196,6 +204,13 @@ export type {
 } from "./components/AR/ViroVPSMapDownload";
 export type { ViroVPSQueryCandidate, ViroVPSQueryOptions } from "./components/AR/ViroVPSQuery";
 export type { ViroVPSQueryFrame, ViroVPSQueryFrameResult } from "./components/Types/ViroEvents";
+export type {
+  Viro2DPoint,
+  Viro3DPoint,
+  ViroRotation,
+  ViroScale,
+  ViroUVCoordinate,
+} from "./components/Types/ViroUtils";
 export type {
   ViroVPSScanTarget,
   ViroVPSScan,
@@ -272,6 +287,17 @@ export type {
   ViroWriteOptions,
 } from "./components/AR/ViroReplication";
 export type {
+  ViroScanCaptureMode,
+  ViroScanCaptureOptions,
+  ViroScanCaptureResult,
+} from "./components/AR/ViroScanCapture";
+export type {
+  ViroPhysicsSample,
+  ViroPhysicsPose,
+  ViroPhysicsBodyBinding,
+  ViroPhysicsReplicationOptions,
+} from "./components/AR/ViroPhysicsReplication";
+export type {
   UseViroReplicatedStateResult,
   UseViroReplicatedStateOptions,
 } from "./components/hooks/useViroReplicatedState";
@@ -322,6 +348,10 @@ import { ViroQuad } from "./components/ViroQuad";
 import { ViroScene } from "./components/ViroScene";
 import { ViroSkyBox } from "./components/ViroSkyBox";
 import { ViroSound } from "./components/ViroSound";
+import type {
+  ViroSoundOneShotOptions,
+  ViroSpatialSoundOneShotOptions,
+} from "./components/Utilities/ViroSoundOneShot";
 import { ViroSoundField } from "./components/ViroSoundField";
 import { ViroSpatialSound } from "./components/ViroSpatialSound";
 import { ViroSphere } from "./components/ViroSphere";
@@ -396,6 +426,8 @@ import {
   ViroARPointCloudUpdateEvent,
   ViroARPointCloud,
   ViroTrackingUpdatedEvent,
+  ViroARSessionError,
+  ViroARSessionErrorCode,
   ViroTrackingState,
   ViroTrackingReason,
   ViroAmbientLightUpdateEvent,
@@ -424,6 +456,7 @@ import {
   ViroEarthTrackingState,
   ViroRecordingStatus,
   ViroRecordingOptions,
+  ViroCaptureConditions,
   ViroRecordingResult,
   ViroVPSAvailability,
   ViroGeospatialAnchorType,
@@ -444,6 +477,8 @@ import {
   ViroGeospatialSetupStatusResult,
   // AR Anchor Types
   ViroARNodeReference,
+  ViroDepthMap,
+  ViroDepthMapResult,
   // Quest / OpenXR Hand Tracking Types
   ViroJoint,
   ViroHandJoints,
@@ -476,13 +511,74 @@ import {
   exitVRScene,
   setPassthroughStyle,
   onRoomMoved,
+  requestSpaceSetup,
 } from "./components/Utilities/VRModuleOpenXR";
 import type {
   VRModuleOpenXRType,
   ViroCaptureResult,
+  ViroExitVROptions,
+  ViroExitVRResult,
   ViroPassthroughStyle,
+  ViroSpaceSetupResult,
 } from "./components/Utilities/VRModuleOpenXR";
 import { StreamingAudioManager } from "./components/Utilities/StreamingAudioManager";
+import {
+  ViroSynth,
+  ViroSynthPreset,
+  ViroSynthTone,
+  ViroSynthWaveform,
+} from "./components/Utilities/ViroSynth";
+import {
+  ViroUIRow,
+  ViroUISlot,
+  ViroUIColumn,
+  ViroUIText,
+  ViroUITitle,
+  ViroUIPressable,
+  ViroUIButton,
+  ViroUICard,
+  ViroUIPanel,
+  ViroUIImage,
+  ViroUIIcon,
+  ViroUIIconButton,
+  ViroUIToggle,
+  ViroUIProgressBar,
+  ViroUISlider,
+  ViroUIDropdown,
+  ViroUIScrollView,
+  ViroUILightRig,
+  ViroUI,
+} from "./components/UI";
+import type {
+  ViroUIIconName,
+  ViroUIButtonProps,
+  ViroUICardProps,
+  ViroUIColumnProps,
+  ViroUIDropdownProps,
+  ViroUIIconProps,
+  ViroUIIconButtonProps,
+  ViroUIImageProps,
+  ViroUILightRigProps,
+  ViroUIPanelProps,
+  ViroUIPressableProps,
+  ViroUIProgressBarProps,
+  ViroUIRowProps,
+  ViroUIScrollViewProps,
+  ViroUISliderProps,
+  ViroUISlotProps,
+  ViroUITextProps,
+  ViroUITitleProps,
+  ViroUIToggleProps,
+  ViroUISurfaceName,
+  ViroUISpriteName,
+  ViroUIPlanetName,
+  ViroUITone,
+  ViroUIPalette,
+  ViroUIThemeName,
+  ViroUIThemeState,
+  ViroUIMaterials,
+  ViroUIMaterialRole,
+} from "./components/UI";
 import { AppRegistry } from "react-native";
 
 // Auto-register the Quest VR entry point. VRActivity launches this component
@@ -511,6 +607,8 @@ export {
   normaliseJoinCode,
   formatJoinCode,
   ViroReplicationClient,
+  ViroPhysicsReplicator,
+  extrapolatePhysicsSample,
   useViroReplicatedState,
   useViroSmoothedPeers,
   useViroSmoothedEntities,
@@ -628,9 +726,31 @@ export {
   exitVRScene,
   setPassthroughStyle,
   onRoomMoved,
+  requestSpaceSetup,
   Viro3DSceneNavigator,
   // Streaming audio
   StreamingAudioManager,
+  ViroSynth,
+  // UI kit
+  ViroUIRow,
+  ViroUISlot,
+  ViroUIColumn,
+  ViroUIText,
+  ViroUITitle,
+  ViroUIPressable,
+  ViroUIButton,
+  ViroUICard,
+  ViroUIPanel,
+  ViroUIImage,
+  ViroUIIcon,
+  ViroUIIconButton,
+  ViroUIToggle,
+  ViroUIProgressBar,
+  ViroUISlider,
+  ViroUIDropdown,
+  ViroUIScrollView,
+  ViroUILightRig,
+  ViroUI,
   // Utilities
   hasOpenXRSupport,
   isQuest,
@@ -698,6 +818,8 @@ export {
   ViroARPointCloudUpdateEvent,
   ViroARPointCloud,
   ViroTrackingUpdatedEvent,
+  ViroARSessionError,
+  ViroARSessionErrorCode,
   ViroTrackingState,
   ViroTrackingReason,
   ViroAmbientLightUpdateEvent,
@@ -731,6 +853,7 @@ export {
   ViroEarthTrackingState,
   ViroRecordingStatus,
   ViroRecordingOptions,
+  ViroCaptureConditions,
   ViroRecordingResult,
   ViroVPSAvailability,
   ViroGeospatialAnchorType,
@@ -763,6 +886,8 @@ export {
   ViroTrackingStateValue,
   ViroWorldMappingStatusResult,
   ViroWorldMappingStatusChangedEvent,
+  ViroDepthMap,
+  ViroDepthMapResult,
   // Quest / OpenXR Hand Tracking Types
   ViroJoint,
   ViroHandJoints,
@@ -791,7 +916,46 @@ export {
   setInputTuning,
 };
 
-export type { VRModuleOpenXRType, ViroCaptureResult, ViroPassthroughStyle };
+export type {
+  VRModuleOpenXRType,
+  ViroCaptureResult,
+  ViroExitVROptions,
+  ViroExitVRResult,
+  ViroPassthroughStyle,
+  ViroSpaceSetupResult,
+};
+export type { ViroSoundOneShotOptions, ViroSpatialSoundOneShotOptions };
+export type { ViroSynthPreset, ViroSynthTone, ViroSynthWaveform };
+export type {
+  ViroUIIconName,
+  ViroUIButtonProps,
+  ViroUICardProps,
+  ViroUIColumnProps,
+  ViroUIDropdownProps,
+  ViroUIIconProps,
+  ViroUIIconButtonProps,
+  ViroUIImageProps,
+  ViroUILightRigProps,
+  ViroUIPanelProps,
+  ViroUIPressableProps,
+  ViroUIProgressBarProps,
+  ViroUIRowProps,
+  ViroUIScrollViewProps,
+  ViroUISliderProps,
+  ViroUISlotProps,
+  ViroUITextProps,
+  ViroUITitleProps,
+  ViroUIToggleProps,
+  ViroUISurfaceName,
+  ViroUISpriteName,
+  ViroUIPlanetName,
+  ViroUITone,
+  ViroUIPalette,
+  ViroUIThemeName,
+  ViroUIThemeState,
+  ViroUIMaterials,
+  ViroUIMaterialRole,
+};
 export type {
   ImmersiveSpaceStyle,
   ViroInputTuning,

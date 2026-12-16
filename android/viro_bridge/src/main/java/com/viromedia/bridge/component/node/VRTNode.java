@@ -33,6 +33,7 @@ import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.JSApplicationCausedNativeException;
 import com.facebook.react.bridge.ReactContext;
 import com.facebook.react.bridge.ReadableArray;
+import com.facebook.react.bridge.JavaOnlyMap;
 import com.facebook.react.bridge.ReadableMap;
 import com.facebook.react.bridge.ReadableMapKeySetIterator;
 import com.facebook.react.bridge.ReadableType;
@@ -48,6 +49,7 @@ import com.viro.core.Geometry;
 import com.viro.core.EventDelegate;
 import com.viro.core.Material;
 import com.viro.core.Node;
+import com.viro.core.Texture;
 import com.viro.core.VideoTexture;
 import com.viro.core.ViroContext;
 import com.viro.core.ViroViewOpenXR;
@@ -60,6 +62,7 @@ import com.viro.core.PhysicsShapeSphere;
 import com.viro.core.Vector;
 import com.viromedia.bridge.component.VRT3DSceneNavigator;
 import com.viromedia.bridge.component.VRTAnimatedComponent;
+import com.viromedia.bridge.component.VRTAnimationProps;
 import com.viromedia.bridge.component.VRTComponent;
 import com.viromedia.bridge.component.VRTLight;
 import com.viromedia.bridge.component.VRTManagedAnimation;
@@ -329,6 +332,13 @@ public class VRTNode extends VRTComponent {
 
     protected List<Material> mMaterials;
     protected List<String> mShaderOverrides;
+    // Per-node shaderModifiers / materialUniforms props, and the materials they were applied over.
+    private ReadableMap mNodeShaderModifiers;
+    private ReadableMap mNodeMaterialUniforms;
+    private java.util.Map<Node, List<Material>> mNodeShaderBaseline;
+    // copyAndSetMaterials copies natively and leaves the Geometry's Java list as it was, so
+    // while this is set the geometry holds copies of mMaterials, not what getMaterials() says.
+    private boolean mGeometryHoldsMaterialsProp;
     protected java.util.HashMap<String, java.util.ArrayList<Material>> mShaderOverrideMap;
     // Store original embedded materials from GLB before any shader overrides
     // This allows us to always start from the true baseline when switching shaders
@@ -340,18 +350,21 @@ public class VRTNode extends VRTComponent {
     private static java.util.Map<Integer, WeakReference<VRTNode>> sShaderOverrideNodesRegistry =
         new java.util.concurrent.ConcurrentHashMap<>();
 
-    // Throttle mechanism for uniform updates (prevent async queue overflow at high fps)
-    private static final long UNIFORM_UPDATE_THROTTLE_MS = 30; // Limit to ~33fps max
-    private static java.util.Map<String, Long> sLastUniformUpdateTime = new java.util.HashMap<>();
-    private static java.util.Map<String, Boolean> sLastUniformUpdateSuccess = new java.util.HashMap<>();
-
     // Track all nodes using each material (for direct material updates, not shader overrides)
     private static java.util.Map<String, java.util.Set<WeakReference<VRTNode>>> sMaterialUsageRegistry =
         new java.util.concurrent.ConcurrentHashMap<>();
+    // Nodes whose materials prop named a material that was not registered yet, by that name.
+    // UI thread only.
+    private static final java.util.Map<String, java.util.Set<WeakReference<VRTNode>>> sNodesAwaitingMaterial =
+        new java.util.HashMap<>();
+    private String mAwaitedMaterialName;
+    private Runnable mAwaitedMaterialRetry;
     protected EventDelegate mEventDelegateJni;
     private ComponentEventDelegate mComponentEventDelegate;
     private NodeTransformDelegate mTransformDelegate;
     protected NodeAnimation mNodeAnimation;
+    // The `animation` prop values last applied; see setAnimation.
+    private VRTAnimationProps mAppliedAnimationProps = null;
 
     // these are used to preserve the old 2D layout values which we'll store before and restore after
     // calling attemptRecalcLayout
@@ -471,6 +484,8 @@ public class VRTNode extends VRTComponent {
                 mEventDelegateJni = null;
             }
             
+            cancelAwaitedMaterial();
+
             // Clean up materials — registry must be cleaned BEFORE clearing mMaterials
             if (mMaterials != null) {
                 for (Material mat : mMaterials) {
@@ -963,23 +978,97 @@ public class VRTNode extends VRTComponent {
         if (isTornDown()) {
             return;
         }
+        // Materials first: each call is a separate renderer task, and a geometry attached before its materials
+        // draws a frame with the default white material (a polygon rebuilt at every step of a resize flashes).
+        if (mMaterials != null) {
+            geometry.copyAndSetMaterials(mMaterials);
+            mGeometryHoldsMaterialsProp = true;
+        }
         mNodeJni.setGeometry(geometry);
         if (mMaterials != null) {
             setMaterials(mMaterials);
-            geometry.copyAndSetMaterials(mMaterials);
+        } else {
+            reapplyMaterialLayers(false);
         }
     }
 
     public void setAnimation(ReadableMap animation) {
-        mNodeAnimation.parseFromMap(animation);
+        if (mNodeAnimation == null) {
+            // Torn down.
+            return;
+        }
+        // Under Fabric a parent re-render with a new but equal `animation` object applies
+        // the prop again. Nothing changed, so there is nothing to play, pause or restart.
+        // That also keeps a playAnimation or stopAnimation command in place: it holds until
+        // the prop's value changes, and the first value that differs ends it.
+        VRTAnimationProps props = VRTManagedAnimation.readProps(animation);
+        if (props.equals(mAppliedAnimationProps)) {
+            return;
+        }
+        mAppliedAnimationProps = props;
+        mNodeAnimation.releaseCommand();
 
-        if (animation != null && animation.hasKey("name")) {
-            mNodeAnimation.setAnimationName(animation.getString("name"));
-        } else {
-            mNodeAnimation.setAnimationName(null);
+        mNodeAnimation.applyProps(props);
+        mNodeAnimation.setAnimationName(props.name);
+        onAnimationPropChanged();
+    }
+
+    /** Called when the `animation` prop was set to different values. */
+    protected void onAnimationPropChanged() {
+        mNodeAnimation.updateAnimation();
+    }
+
+    /**
+     * ViroGameLoopUtils.playAnimation: switch this node's clip without a React render. The name
+     * resolves as the prop's does (the model's own clips first where the node has them, then
+     * ViroAnimations). An unknown name is a warning and leaves the node as it was.
+     *
+     * @param durationMs negative for the clip's own duration
+     * @param restart    what to do when this clip is already playing: start it over, or keep it
+     */
+    public void playAnimationCommand(String name, boolean loop, float delayMs, long durationMs,
+                                     boolean restart) {
+        if (mNodeAnimation == null || isTornDown()) {
+            return;
+        }
+        if (name == null || name.length() == 0) {
+            ViroLog.warn(TAG, "playAnimation needs an animation name");
+            return;
         }
 
-        mNodeAnimation.updateAnimation();
+        if (!restart && name.equals(mNodeAnimation.getAnimationName())) {
+            if (mNodeAnimation.isPlaying()) {
+                return;
+            }
+            if (mNodeAnimation.isPaused()) {
+                mNodeAnimation.resumeFromCommand(loop);
+                return;
+            }
+        }
+
+        // Resolve the clip before touching what is running, so an unknown name changes nothing.
+        String previousName = mNodeAnimation.getAnimationName();
+        mNodeAnimation.setAnimationName(name);
+        ExecutableAnimation animation = mNodeAnimation.loadAnimation();
+        if (animation == null) {
+            mNodeAnimation.setAnimationName(previousName);
+            ViroLog.warn(TAG, "playAnimation: no animation named [" + name + "] on this node"
+                    + " or registered with ViroAnimations");
+            return;
+        }
+        mNodeAnimation.playFromCommand(animation, loop, delayMs, durationMs < 0 ? -1 : durationMs);
+    }
+
+    /**
+     * ViroGameLoopUtils.stopAnimation. A pause keeps the pose and its place in the clip; a reset
+     * ends the clip and returns the node to its rest pose (a model to the pose it loaded in), so
+     * the next play starts it over from there.
+     */
+    public void stopAnimationCommand(boolean reset) {
+        if (mNodeAnimation == null || isTornDown()) {
+            return;
+        }
+        mNodeAnimation.stopFromCommand(reset);
     }
 
     public void setIgnoreEventHandling(boolean ignore){
@@ -999,9 +1088,19 @@ public class VRTNode extends VRTComponent {
         if (isTornDown()) {
             return;
         }
+        setMaterialsOnRootGeometry(materials);
+        reapplyMaterialLayers(false);
+    }
+
+    // Puts the materials prop on the root geometry. The caller applies the layers above it.
+    protected void setMaterialsOnRootGeometry(List<Material> materials) {
+        if (isTornDown()) {
+            return;
+        }
         mMaterials = materials;
         if (mNodeJni.getGeometry() != null) {
             mNodeJni.getGeometry().copyAndSetMaterials(materials);
+            mGeometryHoldsMaterialsProp = materials != null;
         }
 
         // Register this node for each material it uses (for uniform updates)
@@ -1022,17 +1121,131 @@ public class VRTNode extends VRTComponent {
      * Refresh materials from current mMaterials list.
      * Called when shader uniforms are updated to propagate changes to geometry.
      */
-    private void refreshMaterialsOnGeometry() {
+    private void refreshMaterialsOnGeometry(String materialName, String uniformName,
+                                            String uniformType, Object uniformValue) {
         if (mMaterials != null && mNodeJni != null && mNodeJni.getGeometry() != null) {
-            mNodeJni.getGeometry().copyAndSetMaterials(mMaterials);
+            Geometry geometry = mNodeJni.getGeometry();
+            geometry.copyAndSetMaterials(mMaterials);
+            mGeometryHoldsMaterialsProp = true;
+            reapplyMaterialLayers(false);
+
+            // The layers above copied mMaterials at once, while the registered material's new
+            // uniform is still queued for the renderer thread, so the copies take it here.
+            List<Material> baseline = mNodeShaderBaseline != null ? mNodeShaderBaseline.get(mNodeJni) : null;
+            MaterialManager materialManager = getReactContext().getNativeModule(MaterialManager.class);
+            if (uniformValue != null && (!mGeometryHoldsMaterialsProp || baseline != null)
+                    && !shaderOverrideDefinesUniform(uniformName, materialManager)) {
+                setShaderUniformOnCopies(geometry.getMaterials(), materialName, uniformName, uniformType, uniformValue);
+                setShaderUniformOnCopies(baseline, materialName, uniformName, uniformType, uniformValue);
+                // The node's own values win over the shared material's.
+                if (mNodeMaterialUniforms != null && baseline != null && geometry.getMaterials() != null) {
+                    for (Material applied : geometry.getMaterials()) {
+                        materialManager.applyShaderProps(applied, mNodeMaterialUniforms);
+                    }
+                }
+            }
+        }
+    }
+
+    // A merged copy takes an override's uniforms natively at once, ahead of any queued setter,
+    // so a value set on it afterwards would replace the override's.
+    private boolean shaderOverrideDefinesUniform(String uniformName, MaterialManager materialManager) {
+        if (mShaderOverrides == null) {
+            return false;
+        }
+        for (String overrideName : mShaderOverrides) {
+            MaterialManager.MaterialWrapper wrapper = materialManager.getMaterialWrapper(overrideName);
+            ReadableMap source = wrapper != null ? wrapper.getMaterialSource() : null;
+            if (source == null) {
+                continue;
+            }
+            for (String key : new String[]{"materialUniforms", "shaderUniforms"}) {
+                if (!source.hasKey(key)) {
+                    continue;
+                }
+                if (source.getType(key) == ReadableType.Map) {
+                    if (source.getMap(key).hasKey(uniformName)) {
+                        return true;
+                    }
+                } else if (source.getType(key) == ReadableType.Array) {
+                    ReadableArray uniforms = source.getArray(key);
+                    for (int i = 0; i < uniforms.size(); i++) {
+                        if (uniforms.getType(i) == ReadableType.Map && uniforms.getMap(i).hasKey("name")
+                                && uniformName.equals(uniforms.getMap(i).getString("name"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    // `copies` lines up with mMaterials; a copy has no name of its own.
+    private void setShaderUniformOnCopies(List<Material> copies, String materialName, String uniformName,
+                                          String uniformType, Object value) {
+        if (copies == null || copies.size() != mMaterials.size()) {
+            return;
+        }
+        for (int i = 0; i < copies.size(); i++) {
+            Material copy = copies.get(i);
+            if (copy == mMaterials.get(i) || !materialName.equals(mMaterials.get(i).getName())) {
+                continue;
+            }
+            MaterialManager.setShaderUniform(copy, uniformName, uniformType, value);
+        }
+    }
+
+    /**
+     * Runs `retry` on the UI thread once a material with this name is registered.
+     */
+    public void retryWhenMaterialRegisters(String materialName, Runnable retry) {
+        cancelAwaitedMaterial();
+        mAwaitedMaterialName = materialName;
+        mAwaitedMaterialRetry = retry;
+        sNodesAwaitingMaterial
+            .computeIfAbsent(materialName, k -> new java.util.HashSet<>())
+            .add(new WeakReference<>(this));
+    }
+
+    public void cancelAwaitedMaterial() {
+        if (mAwaitedMaterialName == null) {
+            return;
+        }
+        java.util.Set<WeakReference<VRTNode>> nodes = sNodesAwaitingMaterial.get(mAwaitedMaterialName);
+        if (nodes != null) {
+            nodes.removeIf(ref -> ref.get() == this || ref.get() == null);
+            if (nodes.isEmpty()) {
+                sNodesAwaitingMaterial.remove(mAwaitedMaterialName);
+            }
+        }
+        mAwaitedMaterialName = null;
+        mAwaitedMaterialRetry = null;
+    }
+
+    public static void onMaterialRegistered(String materialName) {
+        java.util.Set<WeakReference<VRTNode>> nodes = sNodesAwaitingMaterial.remove(materialName);
+        if (nodes == null) {
+            return;
+        }
+        for (WeakReference<VRTNode> nodeRef : nodes) {
+            VRTNode node = nodeRef.get();
+            if (node == null || node.isTornDown() || node.mAwaitedMaterialRetry == null) {
+                continue;
+            }
+            Runnable retry = node.mAwaitedMaterialRetry;
+            node.mAwaitedMaterialName = null;
+            node.mAwaitedMaterialRetry = null;
+            retry.run();
         }
     }
 
     /**
      * Static method to refresh all nodes using a specific material.
-     * Called from MaterialManager when shader uniforms are updated.
+     * Called from MaterialManager, on the UI thread, when shader uniforms are updated.
      */
-    public static void refreshNodesUsingMaterial(String materialName) {
+    public static void refreshNodesUsingMaterial(String materialName, String uniformName,
+                                                 String uniformType, Object uniformValue) {
         java.util.Set<WeakReference<VRTNode>> nodes = sMaterialUsageRegistry.get(materialName);
         if (nodes == null) {
             return;
@@ -1043,7 +1256,118 @@ public class VRTNode extends VRTComponent {
         for (WeakReference<VRTNode> nodeRef : nodes) {
             VRTNode node = nodeRef.get();
             if (node != null && !node.isTornDown()) {
-                node.refreshMaterialsOnGeometry();
+                node.refreshMaterialsOnGeometry(materialName, uniformName, uniformType, uniformValue);
+            }
+        }
+    }
+
+    public void setNodeShaderModifiers(ReadableMap modifiers) {
+        mNodeShaderModifiers = modifiers;
+        applyNodeShaderProps();
+    }
+
+    public void setNodeMaterialUniforms(ReadableMap wrappedUniforms) {
+        mNodeMaterialUniforms = wrappedUniforms;
+        applyNodeShaderProps();
+    }
+
+    /**
+     * Whether the shaderModifiers / materialUniforms props reach the geometry of descendant
+     * nodes too. Models keep their meshes on child nodes; other nodes' children are their own
+     * components.
+     */
+    protected boolean nodeShaderPropsReachChildren() {
+        return false;
+    }
+
+    /**
+     * Something replaced the geometry's materials: forget the old baseline and apply the
+     * node's shader props over the new ones.
+     */
+    protected void reapplyNodeShaderProps() {
+        if (mNodeShaderBaseline != null) {
+            mNodeShaderBaseline.clear();
+        }
+        applyNodeShaderProps();
+    }
+
+    /**
+     * Something replaced the root geometry's materials, and the child meshes' too when
+     * meshesReplaced is set. The shader overrides merge again over the new materials, and the
+     * node's shader props go on top of them.
+     */
+    protected void reapplyMaterialLayers(boolean meshesReplaced) {
+        if (mShaderOverrides == null || mShaderOverrides.isEmpty()) {
+            reapplyNodeShaderProps();
+            return;
+        }
+        mOriginalEmbeddedMaterials = null;
+        if (meshesReplaced && mChildNodeOriginalMaterials != null) {
+            mChildNodeOriginalMaterials.clear();
+        }
+        applyShaderOverrides();
+    }
+
+    /**
+     * Applies the per-node shaderModifiers and materialUniforms to copies of the geometry's
+     * materials. The copies are always made from the materials as they were before any prop
+     * was applied, so changing a prop replaces its modifiers instead of stacking them.
+     */
+    protected void applyNodeShaderProps() {
+        if (isTornDown() || mNodeJni == null) {
+            return;
+        }
+        boolean hasProps = mNodeShaderModifiers != null || mNodeMaterialUniforms != null;
+        if (!hasProps && (mNodeShaderBaseline == null || mNodeShaderBaseline.isEmpty())) {
+            return;
+        }
+        if (mNodeShaderBaseline == null) {
+            mNodeShaderBaseline = new java.util.HashMap<>();
+        }
+        JavaOnlyMap definition = new JavaOnlyMap();
+        if (mNodeShaderModifiers != null) {
+            definition.putMap("shaderModifiers", mNodeShaderModifiers);
+        }
+        if (mNodeMaterialUniforms != null) {
+            definition.merge(mNodeMaterialUniforms);
+        }
+        MaterialManager materialManager = getReactContext().getNativeModule(MaterialManager.class);
+        applyNodeShaderPropsTo(mNodeJni, definition, materialManager, hasProps);
+    }
+
+    private void applyNodeShaderPropsTo(Node node, ReadableMap definition,
+                                        MaterialManager materialManager, boolean hasProps) {
+        Geometry geometry = node.getGeometry();
+        if (geometry != null) {
+            List<Material> baseline = mNodeShaderBaseline.get(node);
+            if (baseline == null) {
+                List<Material> current = node == mNodeJni && mGeometryHoldsMaterialsProp
+                        ? mMaterials : geometry.getMaterials();
+                if (current != null && !current.isEmpty()) {
+                    baseline = new java.util.ArrayList<>(current);
+                    mNodeShaderBaseline.put(node, baseline);
+                }
+            }
+            if (baseline != null) {
+                if (hasProps) {
+                    java.util.ArrayList<Material> applied = new java.util.ArrayList<>();
+                    for (Material original : baseline) {
+                        Material copy = new Material(original);
+                        materialManager.applyShaderProps(copy, definition);
+                        applied.add(copy);
+                    }
+                    geometry.setMaterials(applied);
+                } else {
+                    // Both props cleared: put the untouched materials back.
+                    geometry.setMaterials(baseline);
+                    mNodeShaderBaseline.remove(node);
+                }
+                geometry.updateSubstrate();
+            }
+        }
+        if (nodeShaderPropsReachChildren()) {
+            for (Node child : node.getChildNodes()) {
+                applyNodeShaderPropsTo(child, definition, materialManager, hasProps);
             }
         }
     }
@@ -1067,7 +1391,15 @@ public class VRTNode extends VRTComponent {
             if (mOriginalEmbeddedMaterials != null && mNodeJni != null) {
                 Geometry geometry = mNodeJni.getGeometry();
                 if (geometry != null) {
-                    geometry.setMaterials(mOriginalEmbeddedMaterials);
+                    // Under the materials prop the saved list is the shared registered materials,
+                    // so the geometry takes copies of them, as the prop gives it.
+                    if (mMaterials != null) {
+                        geometry.copyAndSetMaterials(mMaterials);
+                        mGeometryHoldsMaterialsProp = true;
+                    } else {
+                        geometry.setMaterials(mOriginalEmbeddedMaterials);
+                        mGeometryHoldsMaterialsProp = false;
+                    }
                     geometry.updateSubstrate();
                 }
                 // Clear stored materials
@@ -1080,6 +1412,7 @@ public class VRTNode extends VRTComponent {
                 mChildNodeOriginalMaterials.clear();
                 mChildNodeOriginalMaterials = null;
             }
+            reapplyNodeShaderProps();
         } else {
             Log.d(TAG, "Setting shader overrides: " + shaderOverrides);
             // Register this node for uniform updates (replace any existing entry)
@@ -1089,9 +1422,9 @@ public class VRTNode extends VRTComponent {
     }
 
     protected void applyShaderOverrides() {
-        // CRITICAL: Use recursive=true because GLB/VRX models have geometry on child nodes
-        // Without this, shader changes only affect root node (which has no geometry)
-        applyShaderOverridesRecursive(true);
+        // A model's meshes are its child nodes; any other node's children are components of
+        // their own, with their own materials.
+        applyShaderOverridesRecursive(nodeShaderPropsReachChildren());
     }
 
     protected void applyShaderOverridesRecursive(boolean recursive) {
@@ -1117,8 +1450,13 @@ public class VRTNode extends VRTComponent {
         Geometry geometry = mNodeJni.getGeometry();
         Log.d(TAG, "Node geometry: " + (geometry != null ? "found" : "null"));
         if (geometry != null) {
-            // Get materials from geometry
-            List<Material> currentMaterials = geometry.getMaterials();
+            // copyAndSetMaterials leaves the Geometry's Java list stale, so under the materials
+            // prop the materials it holds are copies of mMaterials. A primitive drawn with its
+            // default material has none in the Java list, and the overrides merge onto a default one.
+            List<Material> currentMaterials = mGeometryHoldsMaterialsProp ? mMaterials : geometry.getMaterials();
+            if ((currentMaterials == null || currentMaterials.isEmpty()) && !nodeShaderPropsReachChildren()) {
+                currentMaterials = java.util.Collections.singletonList(new Material());
+            }
             Log.d(TAG, "Current materials count: " + (currentMaterials != null ? currentMaterials.size() : "null"));
 
             // Check if we have materials to work with
@@ -1162,6 +1500,7 @@ public class VRTNode extends VRTComponent {
                         Log.d(TAG, "Copying material via Material(originalMat) constructor");
                         Material mergedMat = new Material(originalMat);
                         Log.d(TAG, "Material copied successfully");
+                        materialManager.applyRegisteredUniforms(mergedMat, originalMat.getName());
 
                         // Copy shader modifiers from shader material
                         // Note: Material class doesn't expose getShaderModifiers in Java,
@@ -1181,6 +1520,7 @@ public class VRTNode extends VRTComponent {
                     // Apply merged materials to geometry
                     Log.d(TAG, "Applying merged materials to geometry");
                     geometry.setMaterials(mergedMaterials);
+                    mGeometryHoldsMaterialsProp = false;
                     Log.d(TAG, "Merged materials applied successfully");
 
                     // Force geometry substrate to reset after shader override materials are applied
@@ -1195,6 +1535,9 @@ public class VRTNode extends VRTComponent {
                 applyShaderOverridesToNode(child);
             }
         }
+
+        // The overrides replaced the geometry's materials; the node's own shader props go on top.
+        reapplyNodeShaderProps();
     }
 
     private void applyShaderOverridesToNode(Node node) {
@@ -1208,7 +1551,7 @@ public class VRTNode extends VRTComponent {
             // Store original materials for this child node on first call
             java.util.ArrayList<Material> originalMaterials;
             if (!mChildNodeOriginalMaterials.containsKey(node)) {
-                List<Material> currentMaterials = geometry.getMaterials();
+                List<Material> currentMaterials = meshOwnMaterials(node, geometry);
                 if (currentMaterials != null && !currentMaterials.isEmpty()) {
                     // Save a copy of the original materials (with skinning modifiers, textures, etc.)
                     originalMaterials = new java.util.ArrayList<>(currentMaterials);
@@ -1245,6 +1588,7 @@ public class VRTNode extends VRTComponent {
                     java.util.ArrayList<Material> mergedMaterials = new java.util.ArrayList<>();
                     for (Material originalMat : originalMaterials) {
                         Material mergedMat = new Material(originalMat);
+                        mergeMaterialsPropOntoMesh(mergedMat);
                         copyShaderModifiersAndUniforms(shaderMaterial, mergedMat,
                                 shaderWrapper != null ? shaderWrapper.getMaterialSource() : null);
                         mergedMaterials.add(mergedMat);
@@ -1265,6 +1609,18 @@ public class VRTNode extends VRTComponent {
         }
     }
 
+    // The materials a child mesh had before any merge. Material setters run later on the renderer
+    // thread while a copy is made at once, so a copy of a material merged moments ago misses the
+    // merge; the overrides copy these instead and merge the materials prop onto the copy themselves.
+    protected List<Material> meshOwnMaterials(Node node, Geometry geometry) {
+        return geometry.getMaterials();
+    }
+
+    // Merges the materials prop onto a copy of a child mesh's own material, for nodes that merge
+    // it onto their meshes.
+    protected void mergeMaterialsPropOntoMesh(Material copy) {
+    }
+
     private void restoreChildNodeMaterials(Node node) {
         // Recursively restore original materials for all child nodes
         for (Node child : node.getChildNodes()) {
@@ -1282,7 +1638,7 @@ public class VRTNode extends VRTComponent {
         }
     }
 
-    private void copyShaderModifiersAndUniforms(Material source, Material dest, ReadableMap authored) {
+    protected void copyShaderModifiersAndUniforms(Material source, Material dest, ReadableMap authored) {
         // Copy shader modifiers and uniforms from source (shader override material)
         // to destination (cloned original material that already has textures)
         Log.d(TAG, "=== copyShaderModifiersAndUniforms START ===");
@@ -1421,21 +1777,7 @@ public class VRTNode extends VRTComponent {
      */
     public static void updateShaderOverrideUniform(String materialName, String uniformName,
                                                    String uniformType, Object value) {
-        // Throttle mechanism: Only throttle if last update was successful (had materials)
-        String throttleKey = materialName + "_" + uniformName;
-        long currentTime = System.currentTimeMillis();
-        Long lastUpdate = sLastUniformUpdateTime.get(throttleKey);
-        Boolean lastSuccess = sLastUniformUpdateSuccess.get(throttleKey);
-
-        // Only apply throttle if the last update actually succeeded
-        if (lastUpdate != null && Boolean.TRUE.equals(lastSuccess) &&
-            (currentTime - lastUpdate) < UNIFORM_UPDATE_THROTTLE_MS) {
-            // Skip this update - too soon since last successful update
-            if (DEBUG_SHADER_UNIFORM) { Log.d(TAG, "THROTTLED: " + materialName + "." + uniformName + " (last update " + (currentTime - lastUpdate) + "ms ago)"); }
-            return;
-        }
-
-        if (DEBUG_SHADER_UNIFORM) { Log.d(TAG, "updateShaderOverrideUniform: " + materialName + "." + uniformName + " = " + value + " (lastSuccess=" + lastSuccess + ")"); }
+        if (DEBUG_SHADER_UNIFORM) { Log.d(TAG, "updateShaderOverrideUniform: " + materialName + "." + uniformName + " = " + value); }
 
         int totalUpdated = 0;
         int totalNodesInRegistry = 0;
@@ -1478,6 +1820,10 @@ public class VRTNode extends VRTComponent {
                 if ("float".equalsIgnoreCase(uniformType)) {
                     clonedMaterial.setShaderUniform(uniformName, (Float) value);
                     totalUpdated++;
+                } else if ("vec2".equalsIgnoreCase(uniformType)) {
+                    float[] vec = (float[]) value;
+                    clonedMaterial.setShaderUniform(uniformName, vec[0], vec[1]);
+                    totalUpdated++;
                 } else if ("vec3".equalsIgnoreCase(uniformType)) {
                     float[] vec = (float[]) value;
                     clonedMaterial.setShaderUniform(uniformName, vec[0], vec[1], vec[2]);
@@ -1489,18 +1835,17 @@ public class VRTNode extends VRTComponent {
                 } else if ("mat4".equalsIgnoreCase(uniformType)) {
                     clonedMaterial.setShaderUniform(uniformName, (float[]) value);
                     totalUpdated++;
+                } else if ("sampler2D".equalsIgnoreCase(uniformType)) {
+                    clonedMaterial.setShaderUniform(uniformName, (Texture) value);
+                    totalUpdated++;
                 }
             }
         }
 
-        // Record timestamp and success status
         if (totalUpdated > 0) {
-            sLastUniformUpdateTime.put(throttleKey, currentTime);
-            sLastUniformUpdateSuccess.put(throttleKey, Boolean.TRUE);
             if (DEBUG_SHADER_UNIFORM) { Log.d(TAG, "Updated uniform '" + uniformName + "' on " + totalUpdated + " cloned materials for " + materialName +
                   " (registry=" + totalNodesInRegistry + ", withMaterial=" + totalNodesWithMaterial + ")"); }
         } else {
-            sLastUniformUpdateSuccess.put(throttleKey, Boolean.FALSE);
             if (DEBUG_SHADER_UNIFORM) { Log.d(TAG, "NO materials found for " + materialName + "." + uniformName +
                   " (registry=" + totalNodesInRegistry + ", withMaterial=" + totalNodesWithMaterial + ")"); }
         }
@@ -1517,13 +1862,17 @@ public class VRTNode extends VRTComponent {
                 String materialName = mMaterials.get(i).getName();
                 Material nativeMaterial = materialManager.getMaterial(materialName);
                 if (materialManager.isVideoMaterial(materialName)) {
-                    if (!(nativeMaterial.getDiffuseTexture() instanceof VideoTexture)) {
+                    MaterialManager.MaterialWrapper materialWrapper = materialManager.getMaterialWrapper(materialName);
+                    if (materialWrapper.getVideoTexture() == null) {
                         // Recreate the material with the proper context.
-                            MaterialManager.MaterialWrapper materialWrapper = materialManager.getMaterialWrapper(materialName);
                             VideoTexture videoTexture = new VideoTexture(context, materialWrapper.getVideoTextureURI());
                             materialWrapper.recreate(videoTexture);
                             nativeMaterial = materialWrapper.getNativeMaterial();
                             materialsChanged = true;
+                    } else if (mMaterials.get(i) != nativeMaterial) {
+                        // Another node recreated this material with its video, disposing the one
+                        // this node was given before it had a context.
+                        materialsChanged = true;
                     }
                 }
 

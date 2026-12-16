@@ -66,6 +66,16 @@
     }
 }
 
+// The model's own clips move the nodes inside the model, never this one.
+- (BOOL)clipMovesNode {
+    std::shared_ptr<VRONode> node = self.node.lock();
+    if (!node || !self.animationName) {
+        return YES;
+    }
+    std::set<std::string> animationKeys = node->getAnimationKeys(true);
+    return animationKeys.find(std::string([self.animationName UTF8String])) == animationKeys.end();
+}
+
 @end
 
 @interface VRT3DObject ()
@@ -113,6 +123,21 @@
     _sourceChanged = YES;
 }
 
+- (BOOL)shaderOverridesReachChildren {
+    return YES;
+}
+
+- (void)setMaterials:(NSArray<NSString *> *)materials {
+    // A re-render sets the prop again with equal values; rebuilding every mesh then is wasted work.
+    NSArray<NSString *> *previous = self.materials;
+    BOOL unchanged = (previous.count == 0 && materials.count == 0) || [previous isEqualToArray:materials];
+    [super setMaterials:materials];
+    // super reaches only the root node; a model's meshes are its children.
+    if (_modelLoaded && !unchanged) {
+        [self reapplyModelMaterials];
+    }
+}
+
 - (void)setMorphTargets:(NSArray *)morphTargets {
     _morphTargets = morphTargets;
     if (!_modelLoaded){
@@ -139,6 +164,10 @@
 }
 
 - (void)updateAnimation {
+    // A playAnimation or stopAnimation command holds until the animation prop changes.
+    if (self.nodeAnimation.commandOwned) {
+        return;
+    }
     /*
      If no animation name was specified, then use the first keyframe animation,
      if available.
@@ -200,6 +229,7 @@
     for (std::shared_ptr<VRONode> child : self.node->getChildNodes()) {
         child->removeFromParentNode();
     }
+    [self forgetModelMaterials];
     _modelLoaded = NO;
     __weak VRT3DObject *weakSelf = self;
     std::function<void(std::shared_ptr<VRONode> node, bool success)> onFinish =

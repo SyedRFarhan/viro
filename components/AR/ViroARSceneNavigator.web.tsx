@@ -41,6 +41,7 @@ import { useViroContextRestore } from "../Web/useViroContextRestore";
 import { sessionCameraView, setCameraView } from "../Web/viroDrag";
 import { projectPoint, requireScene, unprojectPoint } from "../Web/viroProjection";
 import { useViroWebCapture } from "../Web/viroCapture";
+import { unsupportedSpaceSetup } from "../Utilities/ViroSpaceSetup";
 import { warnUnsupported } from "../Utilities/ViroUnsupported";
 import { useViroUsagePing } from "../Utilities/ViroUsagePing";
 import { trackingReasonToConstant, trackingStateToConstant } from "../Web/viroTracking";
@@ -63,6 +64,7 @@ import {
   replaceScene,
   type WebSceneEntry,
 } from "../Web/webSceneStack";
+import { webRendererStartMessage } from "../Web/viroStartError";
 
 type SceneEntry = { scene: React.ComponentType<any>; passProps?: Record<string, unknown> };
 
@@ -80,6 +82,7 @@ type ArOptions = Partial<
     | "intrinsicsSize"
     | "tuning"
     | "showCameraBackground"
+    | "maxFrameRate"
     | "detectPlanes"
     | "maxPlanes"
     | "renderWhileLimited"
@@ -93,8 +96,13 @@ type ArOptions = Partial<
 type Props = {
   initialScene: { scene: React.ComponentType<any> };
   viroAppProps?: any;
-  /** WASM renderer asset-loading options (bundler/ESM). See Viro3DSceneNavigator.web. */
+  /**
+   * WASM renderer asset-loading options (bundler/ESM). See Viro3DSceneNavigator.web.
+   * `maxPixelRatio` defaults to 2.5 here.
+   */
   webRendererOptions?: Omit<ViroWebRendererOptions, "canvas">;
+  /** Web only: the renderer could not start. See Viro3DSceneNavigator.web. */
+  onWebRendererError?: (error: unknown) => void;
   /**
    * URL to the tracking engine's glue (tinyvio-slam.js), injected as a <script>.
    *
@@ -197,6 +205,7 @@ const statusStyle: React.CSSProperties = {
   color: "#fff",
   font: "500 13px system-ui, sans-serif",
   pointerEvents: "none",
+  whiteSpace: "nowrap",
 };
 
 // Load slam-wasm as a classic script exposing a global `SlamModule` factory.
@@ -235,13 +244,26 @@ const MOTION_DENIED =
 const MOTION_MISSING = "No motion sensor data. AR can't start tracking on this device.";
 /** How long NoGravity may last before the tracker is taken to have no IMU. */
 const NO_MOTION_AFTER_MS = 3000;
+/**
+ * At a phone's full devicePixelRatio (3 and above) the GPU cannot draw the
+ * camera feed and the scene in one display frame, and camera frames are lost.
+ */
+const MAX_PIXEL_RATIO = 2.5;
 
-function trackingLabel(state: ViroTrackingState): string {
+// What the viewer can do about limited tracking, where the tracker gives a reason.
+const LIMITED_HINTS: Partial<Record<TrackingReason, string>> = {
+  [TrackingReason.InsufficientParallax]: "Move your phone slowly from side to side",
+  [TrackingReason.InsufficientFeatures]: "Point at a surface with more detail",
+  [TrackingReason.InsufficientLight]: "More light is needed to track",
+  [TrackingReason.ExcessiveMotion]: "Move your phone more slowly",
+};
+
+function trackingLabel(state: ViroTrackingState, reason: TrackingReason): string {
   switch (state) {
     case ViroTrackingState.Normal:
       return "Tracking";
     case ViroTrackingState.Limited:
-      return "Tracking limited";
+      return LIMITED_HINTS[reason] ?? "Tracking limited";
     default:
       return "No tracking";
   }
@@ -270,6 +292,7 @@ export function ViroARSceneNavigator(props: Props) {
   const [started, setStarted] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [rendererFailed, setRendererFailed] = useState(false);
   const [tracking, setTracking] = useState<ViroTrackingState>(ViroTrackingState.Unavailable);
   const [trackingReason, setTrackingReason] = useState<TrackingReason>(TrackingReason.None);
   const [motionMissing, setMotionMissing] = useState(false);
@@ -292,6 +315,7 @@ export function ViroARSceneNavigator(props: Props) {
       try {
         created = await ViroWebRenderer.create({
           canvas: canvasRef.current,
+          maxPixelRatio: MAX_PIXEL_RATIO,
           ...props.webRendererOptions,
         });
         if (cancelled) {
@@ -302,7 +326,10 @@ export function ViroARSceneNavigator(props: Props) {
         setRenderer(created);
       } catch (err) {
         console.error("[Viro web AR] failed to initialize renderer:", err);
-        setError("Could not initialize the renderer.");
+        if (cancelled) return;
+        setError(webRendererStartMessage(err));
+        setRendererFailed(true);
+        props.onWebRendererError?.(err);
       }
     })();
     return () => {
@@ -482,6 +509,25 @@ export function ViroARSceneNavigator(props: Props) {
     return () => setCameraView(renderer.scene, null);
   }, [started, renderer]);
 
+  // A hidden page draws no frames, so the tracker has lost the world by the time
+  // it returns, and Chrome on Android keeps a hidden tab's camera open, where a
+  // second tab's getUserMedia then never settles. The session stops, and the
+  // viewer starts it again with a tap.
+  useEffect(() => {
+    if (!started || props.arOptions?.playback) return;
+    const onVisibility = () => {
+      if (document.visibilityState !== "hidden") return;
+      sessionRef.current?.stop();
+      sessionRef.current = null;
+      setAnchors([]);
+      setTracking(ViroTrackingState.Unavailable);
+      setTrackingReason(TrackingReason.None);
+      setStarted(false);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [started, props.arOptions?.playback]);
+
   // Replay starts on its own. The button exists to satisfy a browser that will
   // not open a camera without a gesture; there is no camera here, and a preview
   // that waits for a click nobody is there to make would simply never render.
@@ -535,6 +581,8 @@ export function ViroARSceneNavigator(props: Props) {
       warnUnsupported("setWorldOrigin", "the web", "The web tracker cannot move its world origin."),
     project: async (point: number[]) => projectPoint(requireScene(renderer), point),
     unproject: async (point: number[]) => unprojectPoint(requireScene(renderer), point),
+    // Space Setup is Meta Quest only: resolves { status: "unsupported" }, warning once.
+    requestSpaceSetup: unsupportedSpaceSetup,
     takeScreenshot: capture.takeScreenshot,
     startVideoRecording: capture.startVideoRecording,
     stopVideoRecording: capture.stopVideoRecording,
@@ -557,6 +605,7 @@ export function ViroARSceneNavigator(props: Props) {
               trackingState: tracking,
               trackingReason: reportedReason,
               playback: !!props.arOptions?.playback,
+              virtual: virtualOn,
             }}
           >
             <ViroParentNodeContext.Provider value={rootNode}>
@@ -580,20 +629,24 @@ export function ViroARSceneNavigator(props: Props) {
         <div style={statusStyle}>
           {motionMissing && !props.arOptions?.renderWhileLimited
             ? MOTION_MISSING
-            : trackingLabel(tracking)}
+            : trackingLabel(tracking, trackingReason)}
         </div>
       ) : (
         <div style={overlayStyle}>
           {error ? <div style={{ color: "#ff8080" }}>{error}</div> : null}
-          <div>{props.startLabel ?? "AR needs access to your camera."}</div>
-          <button
-            type="button"
-            style={buttonStyle}
-            disabled={!renderer || starting}
-            onClick={startAR}
-          >
-            {starting ? "Starting…" : "Start AR"}
-          </button>
+          {rendererFailed ? null : (
+            <>
+              <div>{props.startLabel ?? "AR needs access to your camera."}</div>
+              <button
+                type="button"
+                style={buttonStyle}
+                disabled={!renderer || starting}
+                onClick={startAR}
+              >
+                {starting ? "Starting…" : "Start AR"}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -25,6 +25,7 @@ import {
   modelFormatFor,
   fetchModelBytes,
   inlineGltfExternals,
+  isGlb,
   resourceName,
 } from "./Web/viroModelLoader";
 import { ViroModelFormat } from "@reactvision/viro-web-renderer";
@@ -57,11 +58,9 @@ export function Viro3DObject(props: Props) {
   //
   // A model draws nothing itself, so `materials` reaches it as native's iOS
   // bridge sends it, merged into the model's own materials through its
-  // subtree, ahead of the shader overrides. Only the first applies, as there.
+  // subtree, underneath the shader overrides. Only the first applies, as there.
   const firstMaterial = Array.isArray(props.materials) ? props.materials[0] : props.materials;
-  const overrides = props.shaderOverrides === undefined ? [] : ([] as string[]).concat(props.shaderOverrides);
-  const shaderOverrides = firstMaterial ? [firstMaterial, ...overrides] : props.shaderOverrides;
-  const node = useViroNode({ ...props, shaderOverrides }, undefined, loaded);
+  const node = useViroNode({ ...props, shaderOverrideBase: firstMaterial, recursiveBitMasks: true }, undefined, loaded);
   const renderer = useViroRenderer();
 
   const url = resolveModelSource(props.source);
@@ -91,12 +90,14 @@ export function Viro3DObject(props: Props) {
         ),
       ]);
       if (cancelled) return false;
-      if (format === ViroModelFormat.GLTF) {
+      // The file's own header wins over `type`, so a GLB given under another type still loads.
+      const loadAs = isGlb(bytes) ? ViroModelFormat.GLB : format;
+      if (loadAs === ViroModelFormat.GLTF) {
         const inlined = await inlineGltfExternals(bytes, url, resources);
         if (cancelled) return false;
-        return renderer.loadModel(node, inlined, format);
+        return renderer.loadModel(node, inlined, loadAs);
       }
-      return renderer.loadModel(node, bytes, format, resources);
+      return renderer.loadModel(node, bytes, loadAs, resources);
     })()
       .then((success) => {
         if (cancelled) return;

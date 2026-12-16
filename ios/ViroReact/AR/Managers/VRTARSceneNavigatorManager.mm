@@ -68,6 +68,7 @@ RCT_EXPORT_VIEW_PROPERTY(onWorldMappingStatusChanged, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(onFrameUpdate, RCTDirectEventBlock)
 RCT_EXPORT_VIEW_PROPERTY(pinchZoomEnabled, BOOL)
 RCT_EXPORT_VIEW_PROPERTY(onRenderZoomChanged, RCTDirectEventBlock)
+RCT_EXPORT_VIEW_PROPERTY(onARSessionError, RCTDirectEventBlock)
 
 - (VRTARSceneNavigator *)view
 {

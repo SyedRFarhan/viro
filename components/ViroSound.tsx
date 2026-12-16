@@ -20,6 +20,7 @@ import {
   requireNativeComponent,
   ViewProps,
 } from "react-native";
+import { dispatchMediaCommand, MEDIA_COMMAND } from "./Utilities/ViroMediaCommands";
 // @ts-ignore
 // The visionOS-safe resolver. Image.resolveAssetSource returns an empty uri there;
 // see ViroAssetSource.ts for why, and what it falls back to.
@@ -34,6 +35,11 @@ import {
 import { checkMisnamedProps } from "./Utilities/ViroProps";
 import { isVisionOS } from "./Utilities/ViroPlatform";
 import { warnUnsupported } from "./Utilities/ViroUnsupported";
+
+import {
+  playSoundOneShot,
+  ViroSoundOneShotOptions,
+} from "./Utilities/ViroSoundOneShot";
 
 const SoundModule = NativeModules.VRTSoundModule;
 
@@ -67,6 +73,21 @@ export class ViroSound extends React.Component<Props> {
 
     return results;
   };
+
+  /**
+   * Plays a clip preloaded with `preloadSounds` once, head-locked, with no component
+   * mounted for it. For cues fired often: a `ViroSound` per cue builds a player and
+   * loads the clip each time. The clip is decoded once and kept; a few plays of one
+   * clip can sound at once, and beyond that the oldest ends. Android and iOS; it
+   * resolves false on visionOS and the web.
+   *
+   * Resolves true when the clip was handed to the audio engine, false when it was
+   * not. Never rejects.
+   */
+  static playOneShot = (
+    name: string,
+    options?: ViroSoundOneShotOptions
+  ): Promise<boolean> => playSoundOneShot(name, null, options);
 
   static unloadSounds = (soundKeys: ViroSound[]) => {
     SoundModule.unloadSounds(soundKeys);
@@ -132,11 +153,7 @@ export class ViroSound extends React.Component<Props> {
         );
         break;
       case "android":
-        NativeModules.UIManager.dispatchViewManagerCommand(
-          findNodeHandle(this),
-          NativeModules.UIManager.VRTSound.Commands.seekToTime,
-          [timeInSeconds]
-        );
+        dispatchMediaCommand(findNodeHandle(this), MEDIA_COMMAND.seekToTime, [timeInSeconds]);
         break;
     }
   };

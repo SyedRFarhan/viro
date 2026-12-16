@@ -19,6 +19,7 @@ import com.facebook.react.bridge.Callback;
 import com.facebook.react.bridge.Promise;
 import com.facebook.react.bridge.WritableMap;
 import com.viro.core.ARScene;
+import com.viro.core.SpaceSetupListener;
 import com.viro.core.ViroMediaRecorder;
 import com.viro.core.ViroView;
 import com.viro.core.ViroViewOpenXR;
@@ -30,8 +31,10 @@ import com.viro.core.ViroViewOpenXR;
  *
  * JS usage (via NativeModules.VRModuleOpenXR):
  *   recenterTracking(viewTag)
+ *   requestSpaceSetup(viewTag) → {status: "completed" | "failed" | "unsupported" | "busy", code?}
  *   setPassthroughEnabled(viewTag, enabled)  // Week 4
  *   setHandOcclusion(viewTag, enabled)
+ *   setHandOutline(viewTag, enabled)
  *   takeScreenshot(viewTag, fileName, saveToCameraRoll) → {success, url, errorCode}
  *   startVideoRecording(viewTag, fileName, saveToCameraRoll, onError(errorCode))
  *   stopVideoRecording(viewTag) → {success, url, errorCode}
@@ -79,6 +82,71 @@ public class VRModuleOpenXR extends ReactContextBaseJavaModule {
                 }
             }
         });
+    }
+
+    /**
+     * Ask Horizon OS to run Space Setup (OpenXR {@code XR_FB_scene_capture}), so the
+     * wearer can capture the room model Quest planes come from.
+     *
+     * Resolves, never rejects, with {@code {status}}: {@code "completed"} when Space Setup
+     * finished; {@code "failed"} with {@code code}, the {@code XrResult}, when the wearer
+     * cancelled, the runtime refused, or the headset view closed first
+     * ({@code XR_ERROR_SESSION_LOST}); {@code "busy"} while an earlier request waits;
+     * {@code "unsupported"} when there is no such view, it is not an OpenXR view, or the
+     * runtime does not offer the extension.
+     *
+     * The promise is held by the listener, and the listener by {@code ViroViewOpenXR}
+     * and native through strong references, until it is answered.
+     *
+     * @param sceneNavTag React tag of the ViroVRSceneNavigator view.
+     */
+    @ReactMethod
+    public void requestSpaceSetup(final int sceneNavTag, final Promise promise) {
+        UIManager uiManager = UIManagerHelper.getUIManager(getReactApplicationContext(), sceneNavTag);
+        if (uiManager == null) {
+            promise.resolve(spaceSetupResult(SpaceSetupListener.STATUS_UNSUPPORTED, 0));
+            return;
+        }
+        ((FabricUIManager) uiManager).addUIBlock(new com.facebook.react.fabric.interop.UIBlock() {
+            @Override
+            public void execute(com.facebook.react.fabric.interop.UIBlockViewResolver viewResolver) {
+                ViroView viroView = null;
+                try {
+                    View view = viewResolver.resolveView(sceneNavTag);
+                    if (view instanceof VRTVRSceneNavigator) {
+                        viroView = ((VRTVRSceneNavigator) view).getViroView();
+                    }
+                } catch (Exception e) {
+                    viroView = null;
+                }
+                if (!(viroView instanceof ViroViewOpenXR)) {
+                    promise.resolve(spaceSetupResult(SpaceSetupListener.STATUS_UNSUPPORTED, 0));
+                    return;
+                }
+                ((ViroViewOpenXR) viroView).requestSpaceSetup(
+                        (status, xrResult) -> promise.resolve(spaceSetupResult(status, xrResult)));
+            }
+        });
+    }
+
+    private static WritableMap spaceSetupResult(int status, int xrResult) {
+        WritableMap r = Arguments.createMap();
+        switch (status) {
+            case SpaceSetupListener.STATUS_COMPLETED:
+                r.putString("status", "completed");
+                break;
+            case SpaceSetupListener.STATUS_FAILED:
+                r.putString("status", "failed");
+                r.putInt("code", xrResult);
+                break;
+            case SpaceSetupListener.STATUS_BUSY:
+                r.putString("status", "busy");
+                break;
+            default:
+                r.putString("status", "unsupported");
+                break;
+        }
+        return r;
     }
 
     /**
@@ -172,6 +240,65 @@ public class VRModuleOpenXR extends ReactContextBaseJavaModule {
                     action.run((ViroViewOpenXR) view);
                 } catch (Exception error) {
                     promise.reject("E_RAYCAST_VIEW", error);
+                }
+            }
+        });
+    }
+
+    /** Session recording on the headset: see VRTVRSceneNavigator.startRecording. */
+    @ReactMethod
+    public void startRecording(final int sceneNavTag, final String outputDir, final Promise promise) {
+        withNavigator(sceneNavTag, promise, nav -> nav.startRecording(outputDir, new ARScene.RecordingStartListener() {
+            @Override public void onSuccess() {
+                WritableMap r = Arguments.createMap();
+                r.putBoolean("success", true);
+                promise.resolve(r);
+            }
+            @Override public void onFailure(String error) {
+                resolveFailure(promise, error);
+            }
+        }));
+    }
+
+    /** Resolves once the files are complete, with the AR navigator's keys. */
+    @ReactMethod
+    public void stopRecording(final int sceneNavTag, final Promise promise) {
+        withNavigator(sceneNavTag, promise, nav -> nav.stopRecording(result -> {
+            if (result == null) {
+                resolveFailure(promise, "Recording needs a mixed-reality scene: root it in ViroARScene.");
+                return;
+            }
+            WritableMap map = Arguments.createMap();
+            map.putBoolean("success", result.success);
+            if (result.error != null) map.putString("error", result.error);
+            map.putDouble("durationSec", result.durationSec);
+            map.putInt("frames", result.frames);
+            map.putInt("depthFrames", result.depthFrames);
+            map.putInt("gpsFixes", result.gpsFixes);
+            if (result.bytes >= 0) map.putDouble("bytes", result.bytes);
+            promise.resolve(map);
+        }));
+    }
+
+    private void withNavigator(final int sceneNavTag, final Promise promise,
+                               final java.util.function.Consumer<VRTVRSceneNavigator> op) {
+        UIManager uiManager = UIManagerHelper.getUIManager(getReactApplicationContext(), sceneNavTag);
+        if (uiManager == null) {
+            resolveFailure(promise, "UIManager not available");
+            return;
+        }
+        ((FabricUIManager) uiManager).addUIBlock(new com.facebook.react.fabric.interop.UIBlock() {
+            @Override
+            public void execute(com.facebook.react.fabric.interop.UIBlockViewResolver viewResolver) {
+                try {
+                    View view = viewResolver.resolveView(sceneNavTag);
+                    if (!(view instanceof VRTVRSceneNavigator)) {
+                        resolveFailure(promise, "Invalid view type — this call is for the Quest VR navigator");
+                        return;
+                    }
+                    op.accept((VRTVRSceneNavigator) view);
+                } catch (Exception e) {
+                    resolveFailure(promise, e.getMessage());
                 }
             }
         });
@@ -277,6 +404,28 @@ public class VRModuleOpenXR extends ReactContextBaseJavaModule {
                 View view = viewResolver.resolveView(sceneNavTag);
                 if (view instanceof VRTVRSceneNavigator) {
                     ((VRTVRSceneNavigator) view).setHandOcclusionEnabled(enabled);
+                }
+            }
+        });
+    }
+
+    /**
+     * Enable or disable the hand outline (tracked hands drawn as a white
+     * outline over virtual content). Only draws while passthrough and hand
+     * tracking are both on.
+     */
+    @ReactMethod
+    public void setHandOutline(final int sceneNavTag, final boolean enabled) {
+        UIManager uiManager = UIManagerHelper.getUIManager(getReactApplicationContext(), sceneNavTag);
+        if (uiManager == null) {
+            return;
+        }
+        ((FabricUIManager) uiManager).addUIBlock(new com.facebook.react.fabric.interop.UIBlock() {
+            @Override
+            public void execute(com.facebook.react.fabric.interop.UIBlockViewResolver viewResolver) {
+                View view = viewResolver.resolveView(sceneNavTag);
+                if (view instanceof VRTVRSceneNavigator) {
+                    ((VRTVRSceneNavigator) view).setHandOutlineEnabled(enabled);
                 }
             }
         });
