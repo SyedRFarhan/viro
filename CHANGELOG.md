@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## Fork 2.62.0-rc.2 — 16 December 2026 (test version, iPhone only)
+
+`@syedfarhan/react-viro`, on top of upstream 3.5.0 below. **Only the iPhone binaries are rebuilt. The Android, Quest and visionOS binaries are still those of 2.62.0-rc.1 (upstream 3.2.3) under newer JavaScript, so do not ship this version on Android, Quest or Vision Pro.**
+
+### Added
+
+- **iOS: `startVideoRecording` takes `{ bitrate, burnInObjects }`.** The video bit rate, and whether the scene's objects are in the video. The defaults are as before: 11 Mbps, objects included.
+- **iOS: `videoFormatId` on `ViroARSceneNavigator`, `getSupportedARVideoFormats()` and `getActiveVideoFormat()`** choose and report the AR camera format, and with it the lens. See `docs/VIDEO_SETTINGS.md`.
+
+### Changed
+
+- **iOS: the body tracking models are no longer in `ViroKit`.** No component uses them. The native body tracker classes log that the model is missing and stay off; an app can put the `.mlmodelc` in its own bundle.
+- **iOS simulator: no monocular depth model.** The device framework still has it.
+
+### Fixed
+
+- **iOS: stopping a recording no longer holds the main thread** while the encoder finishes, which froze the app for as long as the encoder was behind.
+- **iOS: a second `stopVideoRecording` while the first is still finishing** answers with error code 5 and no longer deletes the video.
+
 ## v3.5.0 — 12 December 2026
 
 Built on virocore 3.5.0, which ships in this package. The web build needs `@reactvision/viro-web-renderer` 1.5.0 or later (the peer range moves to `^1.5.0`) for the frame-rate cap, the pixel-ratio limit and shader overrides that can be cleared.
