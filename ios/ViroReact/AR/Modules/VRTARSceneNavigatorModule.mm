@@ -587,6 +587,7 @@ RCT_EXPORT_METHOD(startRecordingWithOptions:(nonnull NSNumber *)reactTag
             }
 
             VRTARSceneNavigator *component = (VRTARSceneNavigator *)view;
+            [VRTARSceneNavigator forgetRecordingForTag:nil];
             if (!component.rootVROView) {
                 NSDictionary *result = @{ @"success": @NO, @"error": @"AR view has been unmounted" };
                 resolve(result);
@@ -596,6 +597,9 @@ RCT_EXPORT_METHOD(startRecordingWithOptions:(nonnull NSNumber *)reactTag
             [component startRecording:outputDir
                               options:options
                      completionHandler:^(BOOL success, NSString *error) {
+                if (success) {
+                    [component rememberRecordingForTag:reactTag];
+                }
                 NSMutableDictionary *result = [NSMutableDictionary new];
                 [result setObject:@(success) forKey:@"success"];
                 if (error) {
@@ -620,10 +624,16 @@ RCT_EXPORT_METHOD(stopRecording:(nonnull NSNumber *)reactTag
     [self rv_withViewForTag:reactTag block:^(RCTViewRegistry *viewRegistry) {
         VRTView *view = (VRTView *)RCTPaperViewOrCurrentView([viewRegistry viewForReactTag:reactTag]);
         if (![view isKindOfClass:[VRTARSceneNavigator class]]) {
+            if ([VRTARSceneNavigator stopRecordingForTag:reactTag completionHandler:^(NSDictionary *result) {
+                resolve(result);
+            }]) {
+                return;
+            }
             resolve(@{ @"success": @NO, @"error": @"Invalid view type", @"durationSec": @0,
                        @"frames": @0, @"depthFrames": @0, @"gpsFixes": @0 });
             return;
         }
+        [VRTARSceneNavigator forgetRecordingForTag:reactTag];
         [(VRTARSceneNavigator *)view stopRecording:^(NSDictionary *result) {
             resolve(result);
         }];

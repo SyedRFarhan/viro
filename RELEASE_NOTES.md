@@ -1,53 +1,31 @@
 # Release Notes
 
-## v3.5.0
+## v3.6.0
 
-**A UI kit for scenes, sound effects with no audio files, Quest hand outlines and Space Setup, web AR at 60 fps on recent phones, and some forty fixes from device checks on Android, iOS and Quest.**
+**Phones, Vision Pro and Quest can share one co-location room through a VPS location, Android records AR sessions and runs the object detector without costing camera frames, a late `stopRecording()` returns the real result, and fixes for auto-lock on iOS and camera refusals on Android 17.**
 
-### UI kit
+### Co-location across device families
 
-- **`ViroUI` components:** `ViroUICard`, `ViroUIPanel`, `ViroUIRow`, `ViroUIColumn`, `ViroUISlot`, `ViroUITitle`, `ViroUIText`, `ViroUIButton`, `ViroUIIconButton`, `ViroUIIcon`, `ViroUIImage`, `ViroUIToggle`, `ViroUISlider`, `ViroUIDropdown`, `ViroUIScrollView`, `ViroUIProgressBar`, `ViroUIPressable` and `ViroUILightRig`. Built from viro's own components, so they draw the same on every platform.
-- **Textures in code:** `ViroUI.surface(name)` gives 21 PBR surfaces (oak, marble, silver…) and `ViroUI.sky()` a 360 sky, with no image files; plus `roundedRect`, `circle`, `ring`, `flat`, `lit`, `hit` and `pbr` material helpers and a shared `THEME`.
-- **17 example scenes** in the repository's `examples/scenes` (not in the npm package), the templates the ViroReact MCP serves.
+- **`vpsLocationFrameSource(locationId, options)`** gives every device the same frame: the VPS location's map. Phones join by image, through the `<ViroVPS>` the app has mounted; Vision Pro joins by geometry from ARKit's scene mesh; Quest joins by geometry from the planes the app passes in. Every path uses the room key `vps:<locationId>`, and `path` says which one was taken. The web is not supported yet.
+- **`registerGeometryInLocation()`** and the helpers behind it (`vpsGeometryFrameSource`, `encodeRVWM`, `worldMeshFromPlanes`, `frameFromMapTransform`, `visionOSSceneMeshCapture`, `planesMeshCapture`, `geometryRefusalMessage`) are exported for apps that build their own flow. A refusal comes with a reason the user can act on.
+- **visionOS:** `sceneMeshStart`, `sceneMeshState` and `sceneMeshSnapshot` on `ViroVisionOSModule` read the room from scene reconstruction, started only when asked.
+- **`getVPSLocalization()` returns `worldFromMap`** once converged.
 
-### New
+Joining by geometry needs a VPS server with geometry registration turned on and a location whose map was built with a mesh.
 
-- **`ViroSynth`:** sound effects made in code. Presets (`tap`, `pop`, `success`, `error`, `whoosh`) or tones with waveform, slide, envelope and delay; iOS, Android, Quest and the web, with no native change.
-- **`dragType="ReportOnly"`:** the node stays put and `onDrag` reports where it would go, for scrolls and swipes the scene draws itself; a drag past a small slop is not a click. iOS, Android, Quest and the web.
-- **Quest: `handOutline`** on `ViroXRSceneNavigator` and `ViroVRSceneNavigator` draws the wearer's hands as a white outline over virtual content, as Horizon OS does over its panels. Needs passthrough and hand tracking; off by default.
-- **Quest: `requestSpaceSetup()`** asks Horizon OS to run Space Setup, so an app with no room model can offer a "Set up my room" button. It resolves `completed`, `failed`, `busy` or `unsupported`, never rejects, and the new planes reach `onAnchorFound` at once.
-- **Shaders:** `shaderOverrides` on `ViroBox`, `ViroSphere` and `ViroQuad`; `vec2` uniforms on iOS and Android; `mat4` uniforms on iOS.
-- **Web:** `arOptions.maxFrameRate`; `ViroARImageMarker` stands a print in under the virtual camera, so marker scenes preview without a phone.
+### Performance
 
-### Web AR
+- **Android: AR session recording runs off the render thread.** A Pixel 6 Pro records at 30 fps in a release build (26 to 27 before), with no frames lost at the start and no frame recorded twice.
+- **Android: `ViroObjectDetector` asks only for the frames it uses,** and they are converted off the render thread: about 3 conversions a second instead of 23, the camera at 30 fps (25 to 27 before), and more detections, since inference no longer competes with conversions it throws away.
 
-- **60 fps on a Pixel 6 Pro and an iPhone 15 Pro,** with the renderer's camera-feed and tracking changes and the canvas pixel ratio capped at 2.5 (`webRendererOptions.maxPixelRatio` to change it).
-- **The session stops while the page is hidden** and a tap starts it again; a second AR tab no longer hangs on "Starting…".
-- **The tracking chip says what to do:** move slowly, point at more detail, more light.
+### Recording
 
-### Fixed
+- **A `stopRecording()` that arrives after its AR screen has closed returns the recording's result** on Android and iOS, instead of a failure.
+- **Android: a scene torn down mid-recording stops its own recording,** and the torch goes off.
 
-- **Android:**
-  - Release builds no longer crash on `ViroGameLoop`'s first frame (R8 removed its callbacks), and build again without the AR `xRMode`.
-  - Taps, quick drags and pinches are no longer dropped; leaving a scene with a `ViroGameLoop` no longer crashes.
-  - Reopening a scene rebuilds only the materials it uses (88 materials: 0.7 s to 0.1–0.2 s on a Pixel 6 Pro).
-  - No more white nodes or flashing polygons while materials register; `materials` reaches a GLB's meshes, and `shaderOverrides` stay on top.
-  - `ViroMaterialVideo` works in new-architecture apps; a video plays on `emissionTexture`.
-- **iOS:**
-  - A material is no longer black in the next AR or 3D session; an image that fails to load no longer crashes.
-  - A Viro component mounted before an existing sibling is drawn; Android-style `materialUniforms` no longer crash; the Display FPS HUD is back.
-- **Everywhere:**
-  - Rows of text glyphs no longer overlap; a tap goes to the node under the finger; `ViroPortal` takes any child as its window; particle explosions draw.
-  - `sampler2D` uniform updates reach nodes with `materials` and `shaderOverrides` models.
-- **Web:** `shaderOverrides` follow `materials` changes and removal; bitmasks apply to the node only; a flicked body keeps its speed on a slow page.
+### Fixes
 
-### Types
-
-- `ViroQuad` `uvCoordinates` is four numbers, `ViroPolygon` `holes` is optional, `ViroGeometry` `triangleIndices` is `number[][]`, and `ViroMaterial` gains `transparencyMode` and `shaderUniforms`.
-- `Viro2DPoint`, `Viro3DPoint`, `ViroRotation`, `ViroScale` and `ViroUVCoordinate` are exported.
-
-### Check when upgrading
-
-- **Web: `takeScreenshot` images are smaller** on phones with a pixel ratio above 2.5.
-- **Web: `maxFrameRate`, `maxPixelRatio` and the `shaderOverrides` fixes need the matching `@reactvision/viro-web-renderer`;** an older one ignores the first two and falls back for the third.
-- **Types: `uvCoordinates={[[0, 0, n, n]]}` no longer type-checks;** write `[0, 0, n, n]`, the form that tiles.
+- **iOS: the phone auto-locks again after a Viro view closes.**
+- **Android 17: a camera refused for good is reported** instead of leaving the scene black.
+- **Android: a `ViroGeometry` no longer disappears** when its node's origin leaves the view.
+- **Android: a hit test that arrives during teardown resolves with no hits** instead of crashing.

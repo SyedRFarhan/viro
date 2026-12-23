@@ -10,6 +10,8 @@
 #import "VRODetectionResolver.h"
 #import "VROFrameRingBuffer.h"
 #import <ARKit/ARKit.h>
+#include <algorithm>
+#include <vector>
 
 #pragma mark - VRODetectionResult Implementation
 
@@ -24,6 +26,11 @@
 @property (nonatomic, assign) int width;
 @property (nonatomic, assign) int height;
 @property (nonatomic, assign) CGRect coverage;  // in upright-JPEG UV
+/// Metres per model metre, measured from ARKit's own points (monoDepthScale).
+/// 0 = not measured yet, 1 = measured, but too few points agree.
+@property (nonatomic, assign) float scale;
+/// Points behind `scale`. 0 when the scale is not measured.
+@property (nonatomic, assign) int scalePoints;
 @end
 @implementation VROMonoDepthMap
 @end
@@ -44,7 +51,9 @@
                   provider:(VROMonoDepthProvider)provider
                     inputU:(float)inputU inputV:(float)inputV
                        box:(nullable NSArray *)box
-               cropEnabled:(BOOL)cropEnabled;
+               cropEnabled:(BOOL)cropEnabled
+              scaleEnabled:(BOOL)scaleEnabled
+                  outScale:(nullable float *)outScale;
 + (BOOL)backprojectJpegU:(float)jpegU v:(float)jpegV
                    depth:(float)depth
                    entry:(VROFrameEntry *)entry
@@ -95,6 +104,7 @@ static const float kMonoGateToleranceFactor = 2.0f;
 
     NSMutableArray<VRODetectionResult *> *results = [NSMutableArray arrayWithCapacity:points.count];
     const BOOL cropEnabled = [options[@"monoDepthCrop"] boolValue];
+    const BOOL scaleEnabled = [options[@"monoDepthScale"] boolValue];
 
     for (NSDictionary *point in points) {
         float inputU = [point[@"x"] floatValue];  // Normalized 0-1 (portrait space if rotated)
@@ -179,12 +189,16 @@ static const float kMonoGateToleranceFactor = 2.0f;
             // consistency gate on every guessed rung (REP-951), and the
             // answer when no guess survives. 0 when unavailable.
             float monoZ = 0.0f;
+            float monoScale = 0.0f;
             if (monoDepth) {
                 monoZ = [self monoDepthForEntry:entry
                                        provider:monoDepth
                                          inputU:inputU inputV:inputV
                                             box:box
-                                    cropEnabled:cropEnabled];
+                                    cropEnabled:cropEnabled
+                                   scaleEnabled:scaleEnabled
+                                       outScale:&monoScale];
+                result.monoScale = monoScale;
             }
             const float monoTol = monoZ > 0.0f
                 ? kMonoGateToleranceFactor * VROMonoExpectedSpreadM(monoZ) : 0.0f;
@@ -422,12 +436,7 @@ static const float kMonoCropMinSideUV = 0.25f;
     @synchronized (entry) {
         if (entry.monoDepthAttempted) {
             if (!entry.monoDepthData) return nil;
-            VROMonoDepthMap *map = [[VROMonoDepthMap alloc] init];
-            map.data = entry.monoDepthData;
-            map.width = entry.monoDepthWidth;
-            map.height = entry.monoDepthHeight;
-            map.coverage = CGRectMake(0, 0, 1, 1);
-            return map;
+            return (VROMonoDepthMap *)entry.monoFullFrameMap;
         }
         entry.monoDepthAttempted = YES;
         if (![self monoThermalAllows]) return nil;
@@ -438,6 +447,7 @@ static const float kMonoCropMinSideUV = 0.25f;
         entry.monoDepthData = map.data;
         entry.monoDepthWidth = map.width;
         entry.monoDepthHeight = map.height;
+        entry.monoFullFrameMap = map;
         return map;
     }
 }
@@ -517,6 +527,63 @@ static const float kMonoCropMinSideUV = 0.25f;
     return samples[count / 2];
 }
 
+/// Fewest ARKit points that may set a map's scale, and how closely the middle
+/// half of them must agree (interquartile range over the median).
+static const int kMonoScaleMinPoints = 8;
+static const float kMonoScaleMaxSpread = 0.6f;
+
+/// The model gets the SHAPE of a room right and its size wrong: on 23 iPhone
+/// frames against LiDAR the full frame read 69% off, and 9% off once one
+/// scale was taken from 8 known points. ARKit's feature points are such
+/// points, and every entry already stores the ones of its own frame. The
+/// median ratio of ARKit depth to model depth is the scale; the median keeps
+/// stray points out. Measured once per map, then cached on it.
++ (void)measureScaleOfMap:(VROMonoDepthMap *)map entry:(VROFrameEntry *)entry {
+    if (map.scale > 0.0f) return;
+    map.scale = 1.0f;
+    map.scalePoints = 0;
+    if (!entry.featurePointsData || entry.featurePointsCount < (NSUInteger)kMonoScaleMinPoints) return;
+
+    const float fx = entry.intrinsicsJPEG.columns[0][0];
+    const float fy = entry.intrinsicsJPEG.columns[1][1];
+    const float cx = entry.intrinsicsJPEG.columns[2][0];
+    const float cy = entry.intrinsicsJPEG.columns[2][1];
+    const CGSize landscape = [entry landscapeJpegSize];
+    const CGRect cov = map.coverage;
+    if (fx <= 0.0f || fy <= 0.0f || landscape.width <= 0 || landscape.height <= 0 ||
+        cov.size.width <= 0 || cov.size.height <= 0) return;
+
+    const simd_float4x4 worldToCam = simd_inverse(entry.cameraToWorld);
+    const simd_float3 *points = (const simd_float3 *)entry.featurePointsData.bytes;
+    std::vector<float> ratios;
+    ratios.reserve(entry.featurePointsCount);
+    for (NSUInteger i = 0; i < entry.featurePointsCount; i++) {
+        simd_float4 c = simd_mul(worldToCam, simd_make_float4(points[i].x, points[i].y, points[i].z, 1.0f));
+        const float z = -c.z;  // ARKit camera looks down -Z
+        if (!(z > 0.2f && z < 8.0f)) continue;
+        // Project with the same intrinsics and y negation as the ray path.
+        const float landU = (cx + c.x / z * fx) / landscape.width;
+        const float landV = (cy - c.y / z * fy) / landscape.height;
+        if (landU < 0.0f || landU > 1.0f || landV < 0.0f || landV > 1.0f) continue;
+        float jpegU, jpegV;
+        [entry jpegU:&jpegU v:&jpegV fromLandscapeU:landU v:landV];
+        const float u = (jpegU - cov.origin.x) / cov.size.width;
+        const float v = (jpegV - cov.origin.y) / cov.size.height;
+        if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) continue;
+        const float modelZ = [self sampleMonoMap:map u:u v:v];
+        if (modelZ > 0.05f) ratios.push_back(z / modelZ);
+    }
+    if (ratios.size() < (size_t)kMonoScaleMinPoints) return;
+
+    std::sort(ratios.begin(), ratios.end());
+    const size_t n = ratios.size();
+    const float median = ratios[n / 2];
+    const float spread = (ratios[(n * 3) / 4] - ratios[n / 4]) / median;
+    if (median < 0.2f || median > 5.0f || spread > kMonoScaleMaxSpread) return;
+    map.scale = median;
+    map.scalePoints = (int)n;
+}
+
 /// Metric depth (camera-space z, metres) at an upright-JPEG UV, from the
 /// crop map when a box is given and crops are enabled, else the full-frame
 /// map. 0 when unavailable or implausible. A learned depth beyond 8 m is a
@@ -525,15 +592,32 @@ static const float kMonoCropMinSideUV = 0.25f;
                   provider:(VROMonoDepthProvider)provider
                     inputU:(float)inputU inputV:(float)inputV
                        box:(nullable NSArray *)box
-               cropEnabled:(BOOL)cropEnabled {
+               cropEnabled:(BOOL)cropEnabled
+              scaleEnabled:(BOOL)scaleEnabled
+                  outScale:(nullable float *)outScale {
     if (inputU < 0.0f || inputU > 1.0f || inputV < 0.0f || inputV > 1.0f) return 0.0f;
 
     VROMonoDepthMap *map = nil;
     if (cropEnabled && box) {
         map = [self cropMonoMapForEntry:entry box:box provider:provider];
     }
+    if (scaleEnabled && map) {
+        @synchronized (entry) { [self measureScaleOfMap:map entry:entry]; }
+        if (map.scalePoints == 0) {
+            // Too few ARKit points inside the crop. The whole frame sees more
+            // of them, and a scaled full frame beats a crop of unknown size.
+            VROMonoDepthMap *full = [self fullFrameMonoMapForEntry:entry provider:provider];
+            if (full) {
+                @synchronized (entry) { [self measureScaleOfMap:full entry:entry]; }
+                if (full.scalePoints > 0) map = full;
+            }
+        }
+    }
     if (!map) {
         map = [self fullFrameMonoMapForEntry:entry provider:provider];
+        if (scaleEnabled && map) {
+            @synchronized (entry) { [self measureScaleOfMap:map entry:entry]; }
+        }
     }
     if (!map) return 0.0f;
 
@@ -544,6 +628,10 @@ static const float kMonoCropMinSideUV = 0.25f;
     if (u < 0.0f || u > 1.0f || v < 0.0f || v > 1.0f) return 0.0f;
 
     float depth = [self sampleMonoMap:map u:u v:v];
+    if (scaleEnabled && map.scalePoints > 0) {
+        depth *= map.scale;
+        if (outScale) *outScale = map.scale;
+    }
     if (depth < 0.1f || depth > 8.0f) return 0.0f;
     return depth;
 }

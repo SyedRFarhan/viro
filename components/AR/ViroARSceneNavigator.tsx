@@ -36,6 +36,7 @@ import {
   parseVPSMapLoadResult,
   parseVPSQueryFrame,
   parseWorldMeshStats,
+  withHostDiagnostics,
   withScanDiagnostics,
 } from "./ViroScanStatus";
 import {
@@ -97,6 +98,7 @@ import {
   ViroMaxRenderZoomResult,
   ViroFrameStreamConfig,
   ViroFrameEvent,
+  ViroCameraTapEvent,
   ViroRenderZoomChangedEvent,
   ViroDetectionResolutionResult,
   ViroFrameDataOptions,
@@ -136,6 +138,9 @@ const ViroARSceneNavigatorModule = withMissingModuleFallback(
 );
 
 const SHARED_FRAME_UNSUPPORTED = "Shared frames are only available on Meta Quest";
+
+/** Longer than the read takes on a ready session; see _getScanDiagnostics. */
+const SCAN_DIAGNOSTICS_TIMEOUT_MS = 1500;
 
 let mathRandomOffset = 0;
 
@@ -497,6 +502,18 @@ type Props = ViewProps & {
   monoDepthCropEnabled?: boolean;
 
   /**
+   * [iOS Only] With `monoDepthResolveEnabled`: take the depth model's scale
+   * from the feature points ARKit stored for the same frame (fork >=
+   * 2.62.0-rc.3). The model gets a room's shape right and its size wrong; with
+   * too few points its own size is used. A result carries `monoScale` when a
+   * scale was measured.
+   *
+   * @default false
+   * @platform ios
+   */
+  monoDepthScaleEnabled?: boolean;
+
+  /**
    * @deprecated Use `provider`. Only used when `provider` is not set.
    */
   cloudAnchorProvider?: ViroProvider;
@@ -581,6 +598,11 @@ type Props = ViewProps & {
    * more with `final: true` on release. Read `event.nativeEvent`.
    */
   onRenderZoomChanged?: (event: { nativeEvent: ViroRenderZoomChangedEvent }) => void;
+  /**
+   * [iOS Only] A one-finger tap on the AR picture (fork >= 2.62.0-rc.3), for a
+   * tap-to-focus. Scene nodes keep their own taps. Read `event.nativeEvent`.
+   */
+  onCameraTap?: (event: { nativeEvent: ViroCameraTapEvent }) => void;
 
   /**
    * The current scene's tracking updates, as its `ViroARScene`'s own
@@ -621,6 +643,9 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
   // The native navigator. Native calls take its tag, never findNodeHandle(this),
   // which is the View that wraps it to carry the caller's style.
   _component: ViroNativeRef = null;
+  // The navigator's handle from the last successful startRecording: its screen can close
+  // before the stop, and findNodeHandle answers null once it has unmounted.
+  _recordingNodeHandle: number | null = null;
 
   constructor(props: Props) {
     super(props);
@@ -1289,20 +1314,21 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     // Fork options (iOS): pose-only mode, and the container rotation.
     if (options?.recordVideo === false) nativeOptions.recordVideo = false;
     if (options?.videoFollowsOrientation === true) nativeOptions.videoFollowsOrientation = true;
-    if (
+    this._recordingNodeHandle = null;
+    const nodeHandle = findNodeHandle(this._component);
+    const result =
       Object.keys(nativeOptions).length > 0 &&
       NativeModules.VRTARSceneNavigatorModule?.startRecordingWithOptions != null
-    ) {
-      return await ViroARSceneNavigatorModule.startRecordingWithOptions(
-        findNodeHandle(this._component),
-        outputDir,
-        nativeOptions
-      );
+        ? await ViroARSceneNavigatorModule.startRecordingWithOptions(
+            nodeHandle,
+            outputDir,
+            nativeOptions
+          )
+        : await ViroARSceneNavigatorModule.startRecording(nodeHandle, outputDir);
+    if (result?.success) {
+      this._recordingNodeHandle = nodeHandle ?? null;
     }
-    return await ViroARSceneNavigatorModule.startRecording(
-      findNodeHandle(this._component),
-      outputDir
-    );
+    return result;
   };
 
   /**
@@ -1333,8 +1359,12 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
   _stopScanCapture = async (): Promise<ViroScanCaptureResult> => this._scanCapture.stop();
 
   _stopRecording = async (): Promise<ViroRecordingResult> => {
+    const nodeHandle = findNodeHandle(this._component) ?? this._recordingNodeHandle;
+    this._recordingNodeHandle = null;
     const result: ViroRecordingResult | null | undefined =
-      await ViroARSceneNavigatorModule.stopRecording(findNodeHandle(this._component));
+      nodeHandle == null
+        ? { success: false, error: "Not recording", durationSec: 0, frames: 0, depthFrames: 0, gpsFixes: 0 }
+        : await ViroARSceneNavigatorModule.stopRecording(nodeHandle);
     return (
       result ?? {
         success: false,
@@ -1415,11 +1445,13 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     anchorId: string,
     ttlDays: number = 1
   ): Promise<ViroHostCloudAnchorResult> => {
-    return await ViroARSceneNavigatorModule.hostCloudAnchor(
-      findNodeHandle(this._component),
-      anchorId,
-      Math.max(1, Math.min(365, ttlDays)) // Clamp to valid range
-    );
+    const result: ViroHostCloudAnchorResult =
+      await ViroARSceneNavigatorModule.hostCloudAnchor(
+        findNodeHandle(this._component),
+        anchorId,
+        Math.max(1, Math.min(365, ttlDays)) // Clamp to valid range
+      );
+    return withHostDiagnostics(result, await this._getScanDiagnostics());
   };
 
   /**
@@ -1729,14 +1761,23 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     }
   };
 
-  /** The measurements behind the last scan-based host, pass or fail. */
+  /** The measurements behind the last host, scan-based or anchor-placed, pass or fail. */
   _getScanDiagnostics = async (): Promise<ViroScanDiagnostics> => {
+    // Android queues this read until the AR session is ready and drops it when the scene is
+    // torn down, so a host result awaiting it must not wait forever.
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return parseScanDiagnostics(
-        await ViroARSceneNavigatorModule.rvGetScanDiagnostics(findNodeHandle(this._component))
-      );
+      const json = await Promise.race([
+        ViroARSceneNavigatorModule.rvGetScanDiagnostics(findNodeHandle(this._component)),
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => resolve(null), SCAN_DIAGNOSTICS_TIMEOUT_MS);
+        }),
+      ]);
+      return parseScanDiagnostics(json);
     } catch {
       return { valid: false };
+    } finally {
+      clearTimeout(timer);
     }
   };
 

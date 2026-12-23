@@ -41,6 +41,15 @@
     }
 }
 
+- (void)jpegU:(float *)outU v:(float *)outV fromLandscapeU:(float)u v:(float)v {
+    switch ([self effectiveRotationDegrees]) {
+        case 90:  *outU = 1.0f - v; *outV = u;        break;
+        case 180: *outU = 1.0f - u; *outV = 1.0f - v; break;
+        case 270: *outU = v;        *outV = 1.0f - u; break;
+        default:  *outU = u;        *outV = v;        break;
+    }
+}
+
 - (void)dealloc {
     // Release retained CVPixelBuffer if present
     if (_depthBuffer) {

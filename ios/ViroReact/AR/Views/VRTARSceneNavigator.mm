@@ -77,6 +77,7 @@ static __weak VRTARSceneNavigator *sActiveNavigator = nil;
 
 @implementation VRTARSceneNavigator {
     UIPinchGestureRecognizer *_pinchZoomRecognizer;
+    UITapGestureRecognizer *_cameraTapRecognizer;
     float _pinchStartZoom;
     CFTimeInterval _lastZoomEventTime;
     id <VROView> _vroView;
@@ -143,6 +144,12 @@ static __weak VRTARSceneNavigator *sActiveNavigator = nil;
         _pinchZoomRecognizer.delegate = self;
         _pinchZoomRecognizer.enabled = NO;
         [self addGestureRecognizer:_pinchZoomRecognizer];
+        // Same place, same reason: a tap on the picture, for JS (onCameraTap).
+        _cameraTapRecognizer = [[UITapGestureRecognizer alloc] initWithTarget:self
+                                                                       action:@selector(_handleCameraTap:)];
+        _cameraTapRecognizer.delegate = self;
+        _cameraTapRecognizer.enabled = NO;
+        [self addGestureRecognizer:_cameraTapRecognizer];
         [self setFrame:CGRectMake(0, 0,
                                   [[UIScreen mainScreen] bounds].size.width,
                                   [[UIScreen mainScreen] bounds].size.height)];
@@ -261,7 +268,38 @@ static __weak VRTARSceneNavigator *sActiveNavigator = nil;
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
     shouldRecognizeSimultaneouslyWithGestureRecognizer:(UIGestureRecognizer *)otherGestureRecognizer {
     // Viro's own pinch (scene-node onPinch) and ours read the same fingers.
-    return gestureRecognizer == _pinchZoomRecognizer;
+    // Likewise the tap: Viro's own tap recognizer feeds the scene nodes.
+    return gestureRecognizer == _pinchZoomRecognizer || gestureRecognizer == _cameraTapRecognizer;
+}
+
+- (void)setOnCameraTap:(RCTDirectEventBlock)onCameraTap {
+    _onCameraTap = [onCameraTap copy];
+    _cameraTapRecognizer.enabled = onCameraTap != nil;
+}
+
+- (void)_handleCameraTap:(UITapGestureRecognizer *)recognizer {
+    if (recognizer.state != UIGestureRecognizerStateRecognized || !self.onCameraTap || !_vroView) return;
+    UIView *view = (UIView *)_vroView;
+    const CGSize size = view.bounds.size;
+    ARFrame *frame = [self getNativeARSession].currentFrame;
+    if (size.width <= 0 || size.height <= 0 || !frame) return;
+    const CGPoint at = [recognizer locationInView:view];
+
+    // The render zoom crops around the centre, so undo it first.
+    const CGFloat zoom = MAX(1.0f, [self getRenderZoom]);
+    const CGPoint onView = CGPointMake(0.5 + (at.x / size.width - 0.5) / zoom,
+                                       0.5 + (at.y / size.height - 0.5) / zoom);
+    UIInterfaceOrientation orientation = self.window.windowScene.interfaceOrientation;
+    if (orientation == UIInterfaceOrientationUnknown) orientation = UIInterfaceOrientationPortrait;
+    const CGAffineTransform viewToImage = CGAffineTransformInvert(
+        [frame displayTransformForOrientation:orientation viewportSize:size]);
+    const CGPoint onImage = CGPointApplyAffineTransform(onView, viewToImage);
+    self.onCameraTap(@{
+        @"x": @(at.x),
+        @"y": @(at.y),
+        @"imageX": @(MIN(1.0, MAX(0.0, onImage.x))),
+        @"imageY": @(MIN(1.0, MAX(0.0, onImage.y))),
+    });
 }
 
 /// Apply without the per-call logging of setRenderZoom: — this runs at
@@ -1606,6 +1644,49 @@ static NSDictionary *rvRecordingResultDictionary(const VROARRecordingResult &res
         dictionary[@"bytes"] = @(result.bytes);
     }
     return dictionary;
+}
+
+// Kept past the navigator's teardown, which only pauses the session, until the stop or the next start.
+static NSNumber *sRecordingTag;
+static std::shared_ptr<VROARSession> sRecordingSession;
+
+- (void)rememberRecordingForTag:(NSNumber *)reactTag {
+    std::shared_ptr<VROARSession> arSession = _vroView ? [(VROViewAR *)_vroView getARSession] : nullptr;
+    @synchronized ([VRTARSceneNavigator class]) {
+        sRecordingTag = arSession ? reactTag : nil;
+        sRecordingSession = arSession;
+    }
+}
+
+// Nil forgets any.
++ (void)forgetRecordingForTag:(NSNumber *)reactTag {
+    @synchronized ([VRTARSceneNavigator class]) {
+        if (!reactTag || [sRecordingTag isEqualToNumber:reactTag]) {
+            sRecordingTag = nil;
+            sRecordingSession = nullptr;
+        }
+    }
+}
+
++ (BOOL)stopRecordingForTag:(NSNumber *)reactTag
+          completionHandler:(RecordingStopCompletionHandler)completionHandler {
+    std::shared_ptr<VROARSession> arSession;
+    @synchronized ([VRTARSceneNavigator class]) {
+        if (![sRecordingTag isEqualToNumber:reactTag]) {
+            return NO;
+        }
+        arSession = sRecordingSession;
+        sRecordingTag = nil;
+        sRecordingSession = nullptr;
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        arSession->stopRecording([completionHandler](const VROARRecordingResult &result) {
+            if (completionHandler) {
+                completionHandler(rvRecordingResultDictionary(result));
+            }
+        });
+    });
+    return YES;
 }
 
 - (void)stopRecording:(RecordingStopCompletionHandler)completionHandler {
@@ -3727,7 +3808,8 @@ static VROMatrix4f rvParseMatrixCsv(NSString *csv) {
     // On-demand mono depth: captured here, on the caller's thread, so the
     // background block never touches the view.
     VROMonoDepthProvider monoDepth = [self monoDepthProviderIfAvailable];
-    NSDictionary *resolveOptions = @{ @"monoDepthCrop": @(_monoDepthCropEnabled) };
+    NSDictionary *resolveOptions = @{ @"monoDepthCrop": @(_monoDepthCropEnabled),
+                                      @"monoDepthScale": @(_monoDepthScaleEnabled) };
 
     // Resolve detections on background thread
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -3761,6 +3843,9 @@ static VROMatrix4f rvParseMatrixCsv(NSString *csv) {
             }
             if (r.gated > 0) {
                 dict[@"gated"] = @(r.gated);
+            }
+            if (r.monoScale > 0) {
+                dict[@"monoScale"] = @(r.monoScale);
             }
 
             [resultsArray addObject:dict];

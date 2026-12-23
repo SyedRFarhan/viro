@@ -62,6 +62,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 0 when mono was unavailable or every rung agreed.
 @property (nonatomic, assign) int gated;
 
+/// The scale ARKit's points gave the depth model for this point (option
+/// "monoDepthScale"). 0 when the option is off or too few points agreed.
+@property (nonatomic, assign) float monoScale;
+
 @end
 
 
@@ -118,6 +122,9 @@ typedef NSData * _Nullable (^VROMonoDepthProvider)(CIImage *image, int *outWidth
  *    point's detection box (each point may carry "box": [xmin, ymin, xmax,
  *    ymax] in the same UV space as x/y) instead of the squashed full frame.
  *    Capped at a few crops per frame; beyond that the full-frame map is used.
+ *  - "monoDepthScale" (BOOL): correct the model's size with the feature points
+ *    ARKit stored for the same frame. With too few points the model's own
+ *    size is used, as without the option.
  */
 + (NSArray<VRODetectionResult *> *)resolvePoints:(NSArray<NSDictionary *> *)points
                                       frameEntry:(VROFrameEntry *)entry

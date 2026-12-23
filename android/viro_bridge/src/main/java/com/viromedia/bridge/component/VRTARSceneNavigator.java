@@ -396,6 +396,7 @@ public class VRTARSceneNavigator extends VRT3DSceneNavigator {
     public void dispose() {
         // Clear the window detachment flag since this is a permanent disposal
         mWasDetachedFromWindow = false;
+        mRecordingScene = null;
 
         // Disable rotation listener
         if (mRotationListener != null) {
@@ -832,6 +833,11 @@ public class VRTARSceneNavigator extends VRT3DSceneNavigator {
         });
     }
 
+    // The scene the running recording was started on. Its screen can close before the stop
+    // arrives: the scene's dispose() then finishes the files, and stopRecording() still has
+    // to reach that scene to hand back their result, since getCurrentARScene() no longer can.
+    private volatile ARScene mRecordingScene;
+
     public interface RecordingCallback {
         void onSuccess();
         void onFailure(String error);
@@ -849,6 +855,7 @@ public class VRTARSceneNavigator extends VRT3DSceneNavigator {
     }
 
     public void startRecording(String outputDir, ARScene.RecordingOptions options, RecordingCallback callback) {
+        mRecordingScene = null;
         ARScene arScene = getCurrentARScene();
         if (arScene == null) {
             callback.onFailure("AR scene not available");
@@ -857,6 +864,7 @@ public class VRTARSceneNavigator extends VRT3DSceneNavigator {
         arScene.startRecording(outputDir, getContext(), options, new ARScene.RecordingStartListener() {
             @Override
             public void onSuccess() {
+                mRecordingScene = arScene;
                 callback.onSuccess();
             }
 
@@ -877,12 +885,19 @@ public class VRTARSceneNavigator extends VRT3DSceneNavigator {
      * runs on a background thread, which calls the listener.
      */
     public void stopRecording(final RecordingStopListener listener) {
-        final ARScene arScene = getCurrentARScene();
+        final ARScene recordingScene = mRecordingScene;
+        mRecordingScene = null;
+        final ARScene arScene = recordingScene != null ? recordingScene : getCurrentARScene();
         if (arScene == null) {
             listener.onStopped(null);
             return;
         }
         new Thread(() -> listener.onStopped(arScene.stopRecording()), "ViroStopRecording").start();
+    }
+
+    /** The scene of the recording started last, until it is stopped. */
+    public ARScene getRecordingScene() {
+        return mRecordingScene;
     }
 
     /** Null when there is no AR scene. */

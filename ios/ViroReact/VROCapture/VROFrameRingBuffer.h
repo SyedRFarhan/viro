@@ -95,6 +95,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Maps a normalized point in the JPEG back to the pre-rotation landscape crop.
 - (void)landscapeU:(float *)outU v:(float *)outV fromJpegU:(float)u v:(float)v;
 
+/// The inverse: landscape (pre-rotation) JPEG UV to the UV JS reports in.
+- (void)jpegU:(float *)outU v:(float *)outV fromLandscapeU:(float)u v:(float)v;
+
 #pragma mark - JPEG Data
 
 /// Encoded JPEG data (base64 encoded for JS event)
@@ -191,6 +194,8 @@ NS_ASSUME_NONNULL_BEGIN
 /// Per-detection crop maps (REP-954), keyed by the box string; NSNull marks
 /// a failed attempt. Owned by the resolver; a few per frame at most.
 @property (nonatomic, strong, nullable) NSMutableDictionary *monoCropMaps;
+/// The full-frame map with its measured scale. Owned by the resolver.
+@property (nonatomic, strong, nullable) id monoFullFrameMap;
 
 #pragma mark - Feature Points (Optional, for fallback)
 

@@ -777,10 +777,12 @@ public:
     }
 
     /**
-     * The numbers behind the last scan-based host, as JSON.
+     * The numbers behind the last host, scan-based or anchor-placed, as JSON.
      *
      * Keys: valid, keyframes, triangulatedPoints, viewpointPairs, spreadMeters, minPoints,
-     * minViewpointPairs, minSpreadMeters. `valid` is false until a scan has finished or failed.
+     * minViewpointPairs, minSpreadMeters, storedFeatures, minStoredFeatures,
+     * recommendedStoredFeatures. `valid` is false until a host has finished or failed;
+     * storedFeatures is 0 when a gate refused the host before extraction.
      */
     virtual std::string rvGetScanDiagnosticsJson() {
         return "{\"valid\":false}";
@@ -832,7 +834,11 @@ public:
      * VROVPSLocalizer::isConverged()), renderPose (16 comma-separated
      * floats, column-major VROMatrix4f::getArray() order — the smoothed
      * T_map_world applied to the session's own current camera pose; only
-     * present once converged is true).
+     * present once converged is true), worldFromMap (same encoding: the
+     * inverse of the smoothed T_map_world, as rvGetVPSWorldFromMap() gives
+     * it; present once converged is true). worldFromMap is the location's
+     * frame in this session's world, which co-location uses as the shared
+     * frame when devices of different families meet in a VPS location.
      */
     virtual std::string rvGetVPSLocalizationJson() {
         return "{\"available\":false}";

@@ -75,6 +75,9 @@
 // each detection's box (points carry "box") rather than the whole frame.
 // Default NO — adopt after the tape test says the crop does not hurt.
 @property (nonatomic, assign) BOOL monoDepthCropEnabled;
+// With monoDepthResolveEnabled: take the depth model's scale from the feature
+// points ARKit stored for the same frame (fork >= 2.62.0-rc.3). Default NO.
+@property (nonatomic, assign) BOOL monoDepthScaleEnabled;
 
 // World mesh properties
 @property (nonatomic, assign) BOOL worldMeshEnabled;
@@ -95,6 +98,13 @@
 // (simultaneous recognition), which keeps feeding scene nodes as before.
 @property (nonatomic, assign) BOOL pinchZoomEnabled;
 @property (nonatomic, copy, nullable) RCTDirectEventBlock onRenderZoomChanged;
+
+// A one-finger tap on the AR picture (fork >= 2.62.0-rc.3): { x, y } in the
+// view's points and { imageX, imageY }, the same place on the camera's own
+// unrotated image (0-1), with the render zoom undone. That second pair is what
+// AVCaptureDevice.focusPointOfInterest takes. Off until JS sets the callback;
+// scene nodes keep their own taps.
+@property (nonatomic, copy, nullable) RCTDirectEventBlock onCameraTap;
 
 - (instancetype)initWithBridge:(RCTBridge *)bridge;
 - (void)insertReactSubview:(UIView *)subview atIndex:(NSInteger)atIndex;
@@ -331,6 +341,14 @@ typedef void (^RecordingStartCompletionHandler)(BOOL success,
 typedef void (^RecordingStopCompletionHandler)(NSDictionary * _Nonnull result);
 
 - (void)stopRecording:(RecordingStopCompletionHandler)completionHandler;
+
+// The recording started last, by navigator tag, so a stop that arrives after the
+// navigator's screen has closed can still finish and report it.
+- (void)rememberRecordingForTag:(NSNumber *)reactTag;
++ (void)forgetRecordingForTag:(NSNumber * _Nullable)reactTag;
+// NO, without calling the handler, when no recording was remembered for this tag.
++ (BOOL)stopRecordingForTag:(NSNumber *)reactTag
+          completionHandler:(RecordingStopCompletionHandler)completionHandler;
 
 // depth also asks whether the device can record depth (LiDAR).
 - (BOOL)isRecordingSupported:(BOOL)depth;

@@ -23,6 +23,9 @@ import {
   sharedSpaceState,
   sharedSpaceNextOutgoing,
   sharedSpacePushIncoming,
+  sceneMeshStart,
+  sceneMeshState,
+  sceneMeshSnapshot,
 } from "./components/VisionOS/ViroVisionOSModule";
 import { Viro3DObject } from "./components/Viro3DObject";
 import { Viro360Image } from "./components/Viro360Image";
@@ -111,6 +114,18 @@ import {
   listScans,
 } from "./components/AR/ViroVPSLocations";
 import { queryLocationsByImage } from "./components/AR/ViroVPSQuery";
+import {
+  encodeRVWM,
+  frameFromMapTransform,
+  geometryRefusalMessage,
+  registerGeometryInLocation,
+  vpsGeometryFrameSource,
+  vpsLocationRoomKey,
+  worldMeshFromPlanes,
+  visionOSSceneMeshCapture,
+  planesMeshCapture,
+} from "./components/AR/ViroVPSGeometry";
+import { vpsLocationFrameSource, vpsVisualFrameSource } from "./components/AR/ViroVPSFrameSource";
 import { uploadScanRecording, getScan, deleteScan } from "./components/AR/ViroVPSScanUpload";
 import { ViroVPSError, ViroVPSErrorCodes, getVPSServerAddress } from "./components/AR/ViroVPSClient";
 import {
@@ -203,6 +218,19 @@ export type {
   ViroVPSSemanticObject,
 } from "./components/AR/ViroVPSMapDownload";
 export type { ViroVPSQueryCandidate, ViroVPSQueryOptions } from "./components/AR/ViroVPSQuery";
+export type {
+  ViroGeometryRefusal,
+  ViroVPSGeometryFit,
+  ViroVPSGeometryFrameOptions,
+  ViroWorldMeshData,
+  ViroSceneMeshCaptureOptions,
+} from "./components/AR/ViroVPSGeometry";
+export type {
+  ViroVPSFramePath,
+  ViroVPSLocationFrameOptions,
+  ViroVPSLocationFrameSource,
+  ViroVPSVisualFrameOptions,
+} from "./components/AR/ViroVPSFrameSource";
 export type { ViroVPSQueryFrame, ViroVPSQueryFrameResult } from "./components/Types/ViroEvents";
 export type {
   Viro2DPoint,
@@ -449,6 +477,7 @@ import {
   ViroCloudAnchorState,
   ViroCloudAnchorProvider,
   ViroCloudAnchor,
+  ViroCameraTapEvent,
   ViroHostCloudAnchorResult,
   ViroResolveCloudAnchorResult,
   ViroCloudAnchorStateChangeEvent,
@@ -637,6 +666,17 @@ export {
   getLocationSemanticDownload,
   fetchLocationSemanticObjects,
   queryLocationsByImage,
+  registerGeometryInLocation,
+  vpsGeometryFrameSource,
+  vpsLocationFrameSource,
+  vpsVisualFrameSource,
+  vpsLocationRoomKey,
+  worldMeshFromPlanes,
+  encodeRVWM,
+  frameFromMapTransform,
+  geometryRefusalMessage,
+  visionOSSceneMeshCapture,
+  planesMeshCapture,
   uploadScanRecording,
   getScan,
   deleteScan,
@@ -849,6 +889,7 @@ export {
   ViroCloudAnchorState,
   ViroCloudAnchorProvider,
   ViroCloudAnchor,
+  ViroCameraTapEvent,
   ViroHostCloudAnchorResult,
   ViroResolveCloudAnchorResult,
   ViroCloudAnchorStateChangeEvent,
@@ -918,6 +959,9 @@ export {
   sharedSpaceState,
   sharedSpaceNextOutgoing,
   sharedSpacePushIncoming,
+  sceneMeshStart,
+  sceneMeshState,
+  sceneMeshSnapshot,
   exitImmersiveSpace,
   setInputTuning,
 };
@@ -966,6 +1010,7 @@ export type {
   ImmersiveSpaceStyle,
   ViroInputTuning,
   ViroSharedSpaceState,
+  ViroSceneMeshState,
 } from "./components/VisionOS/ViroVisionOSModule";
 
 export type {
