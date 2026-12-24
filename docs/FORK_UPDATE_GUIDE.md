@@ -1,8 +1,19 @@
 # Updating the ReportCam fork
 
 The checkout contains two independent Git repositories, `viro` (React Native bridge)
-and `virocore` (renderer). Update `fork/reportcam` in both. `origin` is the private
-fork; `upstream` is ReactVision. Use `upstream/main`, not the older local `main`.
+and `virocore` (renderer). Update `fork/reportcam` in both. `origin` is our fork;
+`upstream` is ReactVision.
+
+| Branch | What it holds |
+| --- | --- |
+| `main` | Upstream only, with none of our changes. Move it to `upstream/main` at each update. |
+| `fork/reportcam` | Upstream plus our changes. Each release is built from it. |
+
+Do not leave a release on a trial branch: when it is accepted, move `fork/reportcam` up to it.
+To see what we changed, compare `fork/reportcam` with `main`.
+
+**Both GitHub repos are public.** Only the npm package is restricted. Put no secret, customer
+name or plan in a commit or a doc here.
 
 ## Merge order
 
@@ -10,8 +21,8 @@ Start with clean working trees. In each repository:
 
 ```sh
 git fetch upstream
+git fetch . upstream/main:main       # moves main forward only; an error means main has a commit of ours
 git switch fork/reportcam
-git merge feat/frame-rotation-contract
 git merge --no-ff --no-commit upstream/main
 ```
 
@@ -71,8 +82,10 @@ plutil -lint ios/ViroRenderer.xcodeproj/project.pbxproj
 ```
 
 Check native project references and retained capture APIs, then stage the resolved
-merge and commit. Verify both the feature head and fetched upstream head are
-ancestors of `fork/reportcam`. Push/publish only when requested. Native builds
+merge and commit. Verify that the fetched upstream head is an ancestor of
+`fork/reportcam`. Add a "Source sync" section below, and a
+`NATIVE_RELEASE_<version>.md` for a release. Push `main` and `fork/reportcam`, and
+publish, only when requested. Push no tags: a tag starts upstream's release workflow. Native builds
 and physical phone/headset testing remain separate from TypeScript/Jest checks.
 
 ## Source sync on 2026-09-30
@@ -105,3 +118,18 @@ and physical phone/headset testing remain separate from TypeScript/Jest checks.
 - iOS deployment target stays 18.0 in the fork (upstream lowered it to 15.1). Fork camera zoom
   uses iOS 18 APIs, and ReportCam targets 18.0.
 - Details, builds and checks: [NATIVE_RELEASE_2.62.0-rc.1.md](NATIVE_RELEASE_2.62.0-rc.1.md).
+
+## Source sync on 2026-12-16 (2.62.0-rc.2)
+
+- Viro merged upstream `b1c66751` (3.5.0); ViroCore merged upstream `77d86ebe` (3.5.0).
+- Details: [NATIVE_RELEASE_2.62.0-rc.2.md](NATIVE_RELEASE_2.62.0-rc.2.md).
+
+## Source sync on 2026-12-23 (2.62.0-rc.3)
+
+- Viro merged upstream `4121dab7` (3.6.0); ViroCore merged upstream `1a55c804` (3.6.0).
+- rc.2 and rc.3 were made on `trial/upstream-3.5`. `fork/reportcam` was moved up to it in both
+  repos, with no commits lost, and `main` was moved from 2.58.1 to 3.6.0.
+- Both sides had added `didMoveToWindow` in `VROViewAR.mm`. Git merged that with no conflict and
+  the compiler refused it; it is one method now.
+- Usage ping: still off by default in the fork.
+- Details, builds and checks: [NATIVE_RELEASE_2.62.0-rc.3.md](NATIVE_RELEASE_2.62.0-rc.3.md).
