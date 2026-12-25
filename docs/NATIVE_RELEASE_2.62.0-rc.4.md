@@ -32,3 +32,5 @@ once at most, also when the plain answer did not need it.
 ## Not verified
 
 - The new fields on a phone. The simulator has no ARKit camera, so nothing here has run.
+- The `normal` of an estimated plane is the Y axis of the raycast result. For a detected plane
+  ARKit's header says so; for an estimated plane it is an assumption.
