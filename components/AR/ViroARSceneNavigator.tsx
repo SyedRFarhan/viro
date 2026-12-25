@@ -101,6 +101,7 @@ import {
   ViroCameraTapEvent,
   ViroRenderZoomChangedEvent,
   ViroDetectionResolutionResult,
+  ViroResolvePoint,
   ViroFrameDataOptions,
   ViroFrameDataResult,
   ViroVPSMapLoadResult,
@@ -2717,7 +2718,7 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
    */
   _resolveDetections = async (
     frameId: string,
-    points: Array<{ x: number; y: number; box?: [number, number, number, number] }>
+    points: ViroResolvePoint[]
   ): Promise<ViroDetectionResolutionResult> => {
     return await ViroARSceneNavigatorModule.resolveDetections(
       findNodeHandle(this._component),

@@ -85,6 +85,47 @@ static inline float VROCameraDepthOf(VROFrameEntry *entry, simd_float3 world) {
     return -c.z;  // ARKit camera looks down -Z
 }
 
+static NSString *VROPlaneTypeName(ARPlaneClassification type) {
+    switch (type) {
+        case ARPlaneClassificationWall: return @"wall";
+        case ARPlaneClassificationFloor: return @"floor";
+        case ARPlaneClassificationCeiling: return @"ceiling";
+        case ARPlaneClassificationTable: return @"table";
+        case ARPlaneClassificationSeat: return @"seat";
+        case ARPlaneClassificationWindow: return @"window";
+        case ARPlaneClassificationDoor: return @"door";
+        default: return nil;
+    }
+}
+
+/// What a raycast hit says about its surface. ARKit's planes are the X and Z
+/// of their transform, so Y is the normal (ARPlaneAnchor.h). A hit on a
+/// detected plane reads it from that plane's own anchor.
+static NSDictionary *VROSurfaceOfHit(ARRaycastResult *hit) {
+    ARPlaneAnchor *plane = [hit.anchor isKindOfClass:[ARPlaneAnchor class]]
+        ? (ARPlaneAnchor *)hit.anchor : nil;
+    const simd_float4 y = (plane ? plane.transform : hit.worldTransform).columns[1];
+    const float length = simd_length(y);
+    NSMutableDictionary *surface = [NSMutableDictionary dictionary];
+    if (length > 1e-6f) {
+        surface[@"normal"] = @[@(y.x / length), @(y.y / length), @(y.z / length)];
+    }
+    if (plane) {
+        // The same string as `anchorId` in the plane events.
+        surface[@"planeId"] = plane.identifier.UUIDString;
+        NSString *type = VROPlaneTypeName(plane.classification);
+        if (type) surface[@"planeType"] = type;
+    }
+    return surface;
+}
+
+static NSDictionary *VROSourceAnswer(NSString *method, simd_float3 pos, NSDictionary *surface) {
+    NSMutableDictionary *answer = [NSMutableDictionary dictionaryWithDictionary:surface ?: @{}];
+    answer[@"method"] = method;
+    answer[@"worldPos"] = @[@(pos.x), @(pos.y), @(pos.z)];
+    return answer;
+}
+
 /// The app's `expectedSpreadM('mono', range)` (ADR-0035 error table), mirrored
 /// here so the gate and the ledger disagree about nothing. Provisional until a
 /// field walk replaces it — change both together.
@@ -180,6 +221,7 @@ static const float kMonoGateToleranceFactor = 2.0f;
                 );
                 result.confidence = 0.95f;  // Highest confidence
                 result.method = @"raycast_geometry";
+                result.surface = VROSurfaceOfHit(hit);
                 [results addObject:result];
                 continue;
             }
@@ -231,6 +273,7 @@ static const float kMonoGateToleranceFactor = 2.0f;
                     result.worldPos = pos;
                     result.confidence = 0.85f;  // High confidence
                     result.method = @"raycast_infinite";
+                    result.surface = VROSurfaceOfHit(hit);
                     [results addObject:result];
                     continue;
                 }
@@ -257,6 +300,7 @@ static const float kMonoGateToleranceFactor = 2.0f;
                     result.worldPos = pos;
                     result.confidence = 0.6f;  // Lower confidence - can shift
                     result.method = @"raycast_estimated";
+                    result.surface = VROSurfaceOfHit(hit);
                     [results addObject:result];
                     continue;
                 }
@@ -307,7 +351,72 @@ static const float kMonoGateToleranceFactor = 2.0f;
         [results addObject:result];
     }
 
+    // The sources that a point asked for, apart from the ladder above, so that
+    // asking can never change a result.
+    for (NSUInteger i = 0; i < points.count; i++) {
+        if (![points[i][@"sources"] boolValue]) continue;
+        results[i].sources = [self sourcesForResult:results[i]
+                                              entry:entry
+                                          arSession:session
+                                  monoDepthProvider:monoDepth
+                                       scaleEnabled:scaleEnabled];
+    }
+
     return results;
+}
+
+/// Each source's own answer for a point that the ladder has resolved.
++ (NSArray<NSDictionary *> *)sourcesForResult:(VRODetectionResult *)result
+                                        entry:(VROFrameEntry *)entry
+                                    arSession:(ARSession *)session
+                            monoDepthProvider:(nullable VROMonoDepthProvider)monoDepth
+                                 scaleEnabled:(BOOL)scaleEnabled {
+    if (result.ok && [result.method isEqualToString:@"lidar"]) {
+        return @[VROSourceAnswer(@"lidar", result.worldPos, nil)];
+    }
+    NSMutableArray<NSDictionary *> *sources = [NSMutableArray array];
+
+    // The whole frame, not a crop: one map for a group of points. The map is
+    // cached on the entry, so a group costs one inference.
+    float monoZ = 0.0f;
+    if (monoDepth) {
+        monoZ = [self monoDepthForEntry:entry
+                               provider:monoDepth
+                                 inputU:result.inputX inputV:result.inputY
+                                    box:nil
+                            cropEnabled:NO
+                           scaleEnabled:scaleEnabled
+                               outScale:nil];
+    }
+    const float monoTol = kMonoGateToleranceFactor * VROMonoExpectedSpreadM(monoZ);
+
+    void (^addHits)(ARRaycastTarget, NSString *, BOOL) = ^(ARRaycastTarget target, NSString *method, BOOL gate) {
+        ARRaycastQuery *query = [[ARRaycastQuery alloc] initWithOrigin:result.rayOrigin
+                                                             direction:result.rayDirection
+                                                        allowingTarget:target
+                                                             alignment:ARRaycastTargetAlignmentAny];
+        // Every hit, near to far: a ray can cross more than one plane, and the
+        // caller wants the plane that its other points are on.
+        for (ARRaycastResult *hit in [session raycast:query]) {
+            const simd_float4 p = hit.worldTransform.columns[3];
+            const simd_float3 pos = simd_make_float3(p.x, p.y, p.z);
+            if (gate && monoZ > 0.0f && fabsf(VROCameraDepthOf(entry, pos) - monoZ) > monoTol) continue;
+            [sources addObject:VROSourceAnswer(method, pos, VROSurfaceOfHit(hit))];
+        }
+    };
+    addHits(ARRaycastTargetExistingPlaneGeometry, @"raycast_geometry", NO);
+    addHits(ARRaycastTargetExistingPlaneInfinite, @"raycast_infinite", YES);
+
+    if (monoZ > 0.0f) {
+        float jpegU, jpegV;
+        [entry landscapeU:&jpegU v:&jpegV fromJpegU:result.inputX v:result.inputY];
+        simd_float3 pos;
+        if ([self backprojectJpegU:jpegU v:jpegV depth:monoZ entry:entry worldPos:&pos]) {
+            [sources addObject:VROSourceAnswer(@"mono", pos, nil)];
+        }
+    }
+    addHits(ARRaycastTargetEstimatedPlane, @"raycast_estimated", YES);
+    return sources;
 }
 
 #pragma mark - LiDAR Depth Sampling (with proper coordinate transform)

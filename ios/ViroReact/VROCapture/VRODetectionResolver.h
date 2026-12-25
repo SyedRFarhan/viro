@@ -66,6 +66,16 @@ NS_ASSUME_NONNULL_BEGIN
 /// "monoDepthScale"). 0 when the option is off or too few points agreed.
 @property (nonatomic, assign) float monoScale;
 
+/// The surface this result's own source hit: "normal" (world space, one unit
+/// long), and for a detected plane "planeId" (the anchorId of the plane
+/// events) and "planeType" (lower case). Empty for depth and feature points.
+@property (nonatomic, copy, nullable) NSDictionary *surface;
+
+/// Every source's own answer, best first, only for a point that asked with
+/// "sources": YES. Each is { method, worldPos } plus the `surface` keys. It
+/// never changes the result itself.
+@property (nonatomic, copy, nullable) NSArray<NSDictionary *> *sources;
+
 @end
 
 
@@ -125,6 +135,12 @@ typedef NSData * _Nullable (^VROMonoDepthProvider)(CIImage *image, int *outWidth
  *  - "monoDepthScale" (BOOL): correct the model's size with the feature points
  *    ARKit stored for the same frame. With too few points the model's own
  *    size is used, as without the option.
+ *
+ * A point may carry "sources": YES. Its result then also lists what each
+ * source says on its own, so that a caller can take one source for a group of
+ * points: two sources differ by some centimetres, and a mix is not flat. A
+ * guess that the depth model refuses is left out. When LiDAR has the point,
+ * LiDAR is the only source.
  */
 + (NSArray<VRODetectionResult *> *)resolvePoints:(NSArray<NSDictionary *> *)points
                                       frameEntry:(VROFrameEntry *)entry

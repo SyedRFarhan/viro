@@ -1661,7 +1661,26 @@ export type ViroDetectionResult = {
   /** The scale ARKit's points gave the depth model for this point (iOS,
       `monoDepthScaleEnabled`). Absent when none was measured. */
   monoScale?: number;
+  /** Every source's own answer, best first, for a point that asked with
+      `sources` (iOS, fork). It never changes the result itself. */
+  sources?: ViroDetectionSource[];
+} & ViroDetectionSurface;
+
+/** The surface that a raycast hit (iOS, fork). Absent for depth and points. */
+export type ViroDetectionSurface = {
+  /** World-space normal, one unit long. */
+  normal?: [number, number, number];
+  /** The `anchorId` of the detected plane. Absent for an estimated plane. */
+  planeId?: string;
+  /** What ARKit says the plane is. Absent when it does not know. */
+  planeType?: "wall" | "floor" | "ceiling" | "table" | "seat" | "window" | "door";
 };
+
+/** What one source says about a point, apart from the others. */
+export type ViroDetectionSource = {
+  method: ViroDetectionMethod;
+  worldPos: [number, number, number];
+} & ViroDetectionSurface;
 
 /**
  * A point to resolve: normalized 0-1 UV in the frame stream's JPEG space.
@@ -1672,6 +1691,12 @@ export type ViroResolvePoint = {
   x: number;
   y: number;
   box?: [number, number, number, number];
+  /**
+   * Also give every source's own answer (iOS, fork). For a group of points on
+   * one surface: take the same source for all, because two sources differ by
+   * some centimetres.
+   */
+  sources?: boolean;
 };
 
 /**

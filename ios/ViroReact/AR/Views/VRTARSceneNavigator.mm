@@ -3847,6 +3847,13 @@ static VROMatrix4f rvParseMatrixCsv(NSString *csv) {
             if (r.monoScale > 0) {
                 dict[@"monoScale"] = @(r.monoScale);
             }
+            // normal, planeId and planeType of the surface that was hit.
+            if (r.ok && r.surface) {
+                [dict addEntriesFromDictionary:r.surface];
+            }
+            if (r.sources) {
+                dict[@"sources"] = r.sources;
+            }
 
             [resultsArray addObject:dict];
         }
