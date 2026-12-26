@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## Fork 2.62.0-rc.5 — 25 December 2026 (test version, iPhone only)
+
+`@syedfarhan/react-viro`. **Only the iPhone bridge is rebuilt. Do not ship this version on Android, Quest or Vision Pro.**
+
+### Added
+
+- **iOS: `getFramePatch` and `matchFramePatch` on `ViroARSceneNavigator`.** Cut a small grey picture round a point of a streamed frame, and score how well it fits places in a later frame.
+- **iOS: `monoScale` on a point of `resolveDetections`.** The scale that the caller knows for the depth model, used only to check a guessed surface.
+
+### Fixed
+
+- **iOS: a true surface is no longer refused against a depth model of unknown size.** With `monoDepthScaleEnabled` and too few feature points, the model reads a room too large. It may then refuse only what lies behind its depth.
+
 ## Fork 2.62.0-rc.3 — 23 December 2026 (test version, iPhone only)
 
 `@syedfarhan/react-viro`, on top of upstream 3.6.0 below. **Only the iPhone binaries are rebuilt. Do not ship this version on Android, Quest or Vision Pro.**

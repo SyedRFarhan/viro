@@ -140,6 +140,19 @@ NS_ASSUME_NONNULL_BEGIN
 - (NSDictionary * _Nullable)frameDataForId:(NSString *)frameId
                                    options:(NSDictionary * _Nullable)options;
 
+#pragma mark - Find a thing again in a later picture
+
+/// The small grey picture around a point of a frame: x, y in 0-1, `size` half
+/// of the square's side as a part of the picture's width. Base64, or nil when
+/// the frame is gone. It is the caller's to keep, so it outlives the frame.
+- (NSString * _Nullable)patchForFrame:(NSString *)frameId x:(float)x y:(float)y size:(float)size;
+
+/// How well that patch fits this frame at each place { x, y, size }: 1 = the
+/// same, -1 = nothing to compare. Nil when the frame or the patch is not valid.
+- (NSArray<NSNumber *> * _Nullable)scoresForPatch:(NSString *)patch
+                                          inFrame:(NSString *)frameId
+                                               at:(NSArray<NSDictionary *> *)places;
+
 #pragma mark - Session Management
 
 /// Increment session ID (call on AR session reset/relocalization)

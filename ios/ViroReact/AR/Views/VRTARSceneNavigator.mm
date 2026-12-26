@@ -3870,6 +3870,30 @@ static VROMatrix4f rvParseMatrixCsv(NSString *csv) {
     });
 }
 
+- (void)getFramePatch:(NSString *)frameId
+                point:(NSDictionary *)point
+    completionHandler:(void (^)(NSDictionary *result))completionHandler {
+    VROFrameCaptureService *service = _frameCaptureService;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *patch = [service patchForFrame:frameId
+                                               x:[point[@"x"] floatValue]
+                                               y:[point[@"y"] floatValue]
+                                            size:[point[@"size"] floatValue]];
+        completionHandler(patch ? @{ @"patch": patch } : @{ @"error": @"The frame is gone" });
+    });
+}
+
+- (void)matchFramePatch:(NSString *)frameId
+                  patch:(NSString *)patch
+                 places:(NSArray<NSDictionary *> *)places
+      completionHandler:(void (^)(NSDictionary *result))completionHandler {
+    VROFrameCaptureService *service = _frameCaptureService;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSArray<NSNumber *> *scores = [service scoresForPatch:patch inFrame:frameId at:places];
+        completionHandler(scores ? @{ @"scores": scores } : @{ @"error": @"The frame or the patch is not valid" });
+    });
+}
+
 - (void)getFrameData:(NSString *)frameId
              options:(NSDictionary * _Nullable)options
    completionHandler:(void (^)(NSDictionary * _Nonnull result))completionHandler {

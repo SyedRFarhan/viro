@@ -629,6 +629,17 @@ typedef void (^GeospatialAnchorCompletionHandler)(BOOL success,
 // Resolve 2D detection points to 3D world coordinates using capture-time data
 // Points array: [{x: 0-1, y: 0-1}, ...]
 // Returns: {frameId, results: [{input, ok, worldPos?, confidence?, method?, error?}]}
+/// The patch around a point of a frame (fork >= 2.62.0-rc.5): { patch } or { error }.
+- (void)getFramePatch:(NSString *)frameId
+                point:(NSDictionary *)point
+    completionHandler:(void (^)(NSDictionary *result))completionHandler;
+
+/// How well a patch fits a later frame at each place: { scores } or { error }.
+- (void)matchFramePatch:(NSString *)frameId
+                  patch:(NSString *)patch
+                 places:(NSArray<NSDictionary *> *)places
+      completionHandler:(void (^)(NSDictionary *result))completionHandler;
+
 - (void)resolveDetections:(NSString *)frameId
                    points:(NSArray<NSDictionary *> *)points
         completionHandler:(void (^)(NSDictionary * _Nonnull result))completionHandler;

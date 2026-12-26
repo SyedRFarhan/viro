@@ -1697,7 +1697,16 @@ export type ViroResolvePoint = {
    * some centimetres.
    */
   sources?: boolean;
+  /**
+   * The scale that the caller knows for the depth model in this room (iOS,
+   * fork). It is used only to check the guessed surfaces when ARKit's own
+   * points give no scale. No answer is scaled by it.
+   */
+  monoScale?: number;
 };
+
+/** A square in a frame: middle in 0-1, `size` = half its side / picture width. */
+export type ViroPatchPlace = { x: number; y: number; size: number };
 
 /**
  * Result of resolving detections using capture-time data.

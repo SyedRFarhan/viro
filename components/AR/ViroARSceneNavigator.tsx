@@ -101,6 +101,7 @@ import {
   ViroCameraTapEvent,
   ViroRenderZoomChangedEvent,
   ViroDetectionResolutionResult,
+  ViroPatchPlace,
   ViroResolvePoint,
   ViroFrameDataOptions,
   ViroFrameDataResult,
@@ -2728,6 +2729,46 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
   };
 
   /**
+   * [iOS Only, fork] The small grey picture around a point of a streamed
+   * frame. Keep it: with `matchFramePatch` it finds the same thing in a later
+   * frame, also when this frame has left the ring buffer. Nothing is sent.
+   *
+   * @param point - `x`, `y` in 0-1; `size` is half of the square's side as a
+   *   part of the picture's width
+   * @platform ios
+   */
+  _getFramePatch = async (
+    frameId: string,
+    point: ViroPatchPlace
+  ): Promise<{ patch?: string; error?: string }> => {
+    return await ViroARSceneNavigatorModule.getFramePatch(
+      findNodeHandle(this._component),
+      frameId,
+      point
+    );
+  };
+
+  /**
+   * [iOS Only, fork] How well a patch fits a frame at each place, in the same
+   * order: 1 = the same, -1 = nothing to compare (outside the picture, or no
+   * shapes in it).
+   *
+   * @platform ios
+   */
+  _matchFramePatch = async (
+    frameId: string,
+    patch: string,
+    places: ViroPatchPlace[]
+  ): Promise<{ scores?: number[]; error?: string }> => {
+    return await ViroARSceneNavigatorModule.matchFramePatch(
+      findNodeHandle(this._component),
+      frameId,
+      patch,
+      places
+    );
+  };
+
+  /**
    * [iOS Only] Fetch a frame's base64 JPEG on demand from the native ring
    * buffer. Pairs with `includeImageData: false` in the stream config:
    * frame events stay metadata-only and consumers fetch image bytes only for
@@ -3027,6 +3068,8 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     startFrameStream: this._startFrameStream,
     stopFrameStream: this._stopFrameStream,
     resolveDetections: this._resolveDetections,
+    getFramePatch: this._getFramePatch,
+    matchFramePatch: this._matchFramePatch,
     getFrameData: this._getFrameData,
     captureFrameNow: this._captureFrameNow,
     getFrameDataWithOptions: this._getFrameDataWithOptions,
@@ -3147,6 +3190,8 @@ class ViroARSceneNavigatorClass extends React.Component<Props, State> {
     startFrameStream: this._startFrameStream,
     stopFrameStream: this._stopFrameStream,
     resolveDetections: this._resolveDetections,
+    getFramePatch: this._getFramePatch,
+    matchFramePatch: this._matchFramePatch,
     getFrameData: this._getFrameData,
     captureFrameNow: this._captureFrameNow,
     getFrameDataWithOptions: this._getFrameDataWithOptions,

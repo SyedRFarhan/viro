@@ -2779,6 +2779,43 @@ RCT_EXPORT_METHOD(stopFrameStream:(nonnull NSNumber *)reactTag) {
     }];
 }
 
+// Find a thing again in a later picture (fork >= 2.62.0-rc.5): cut a small
+// patch now, then score the places where it can be in another frame.
+RCT_EXPORT_METHOD(getFramePatch:(nonnull NSNumber *)reactTag
+                        frameId:(NSString *)frameId
+                          point:(NSDictionary *)point
+                       resolver:(RCTPromiseResolveBlock)resolve
+                       rejecter:(RCTPromiseRejectBlock)reject) {
+    [self rv_withViewForTag:reactTag block:^(RCTViewRegistry *viewRegistry) {
+        VRTView *view = (VRTView *)RCTPaperViewOrCurrentView([viewRegistry viewForReactTag:reactTag]);
+        if (![view isKindOfClass:[VRTARSceneNavigator class]]) {
+            resolve(@{ @"error": @"AR view not found" });
+            return;
+        }
+        [(VRTARSceneNavigator *)view getFramePatch:frameId point:point completionHandler:^(NSDictionary *result) {
+            resolve(result);
+        }];
+    }];
+}
+
+RCT_EXPORT_METHOD(matchFramePatch:(nonnull NSNumber *)reactTag
+                          frameId:(NSString *)frameId
+                            patch:(NSString *)patch
+                           places:(NSArray<NSDictionary *> *)places
+                         resolver:(RCTPromiseResolveBlock)resolve
+                         rejecter:(RCTPromiseRejectBlock)reject) {
+    [self rv_withViewForTag:reactTag block:^(RCTViewRegistry *viewRegistry) {
+        VRTView *view = (VRTView *)RCTPaperViewOrCurrentView([viewRegistry viewForReactTag:reactTag]);
+        if (![view isKindOfClass:[VRTARSceneNavigator class]]) {
+            resolve(@{ @"error": @"AR view not found" });
+            return;
+        }
+        [(VRTARSceneNavigator *)view matchFramePatch:frameId patch:patch places:places completionHandler:^(NSDictionary *result) {
+            resolve(result);
+        }];
+    }];
+}
+
 RCT_EXPORT_METHOD(resolveDetections:(nonnull NSNumber *)reactTag
                             frameId:(NSString *)frameId
                              points:(NSArray<NSDictionary *> *)points

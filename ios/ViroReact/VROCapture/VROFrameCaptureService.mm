@@ -8,6 +8,7 @@
 //
 
 #import "VROFrameCaptureService.h"
+#import "VROPatchMatch.h"
 #import "VROFrameRingBuffer.h"
 #import <UIKit/UIKit.h>
 #import <CoreImage/CoreImage.h>
@@ -1025,6 +1026,62 @@ static CVPixelBufferRef VROCopyPixelBuffer(CVPixelBufferRef src) {
 }
 
 #pragma mark - Frame Retrieval
+
+/// A frame's upright picture in grey. Empty when the frame is gone.
+- (NSData *)grayPixelsOfFrame:(NSString *)frameId image:(VROGrayImage *)outImage {
+    VROFrameEntry *entry = [_ringBuffer entryForFrameId:frameId];
+    if (!entry.jpegData) return nil;
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)entry.jpegData, NULL);
+    if (!source) return nil;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    CFRelease(source);
+    if (!image) return nil;
+    const size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+    NSMutableData *pixels = [NSMutableData dataWithLength:width * height];
+    CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
+    CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, width, gray,
+                                                 (CGBitmapInfo)kCGImageAlphaNone);
+    CGColorSpaceRelease(gray);
+    if (context) {
+        CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+        CGContextRelease(context);
+    }
+    CGImageRelease(image);
+    if (!context) return nil;
+    *outImage = { (const uint8_t *)pixels.bytes, (int)width, (int)height, (int)width };
+    return pixels;
+}
+
+- (NSString *)patchForFrame:(NSString *)frameId x:(float)x y:(float)y size:(float)size {
+    VROGrayImage image;
+    NSData *pixels = [self grayPixelsOfFrame:frameId image:&image];
+    if (!pixels || !(size > 0.0f)) return nil;
+    uint8_t patch[kVROPatchCells];
+    VROSamplePatch(image, x, y, size, patch);
+    return [[NSData dataWithBytes:patch length:sizeof(patch)] base64EncodedStringWithOptions:0];
+}
+
+- (NSArray<NSNumber *> *)scoresForPatch:(NSString *)patch
+                                inFrame:(NSString *)frameId
+                                     at:(NSArray<NSDictionary *> *)places {
+    NSData *wanted = [[NSData alloc] initWithBase64EncodedString:patch options:0];
+    if (wanted.length != (NSUInteger)kVROPatchCells) return nil;
+    VROGrayImage image;
+    NSData *pixels = [self grayPixelsOfFrame:frameId image:&image];
+    if (!pixels) return nil;
+    NSMutableArray<NSNumber *> *scores = [NSMutableArray arrayWithCapacity:places.count];
+    uint8_t found[kVROPatchCells];
+    for (NSDictionary *place in places) {
+        const float size = [place[@"size"] floatValue];
+        float score = -1.0f;
+        if (size > 0.0f) {
+            VROSamplePatch(image, [place[@"x"] floatValue], [place[@"y"] floatValue], size, found);
+            score = VROComparePatches((const uint8_t *)wanted.bytes, found);
+        }
+        [scores addObject:@(score)];
+    }
+    return scores;
+}
 
 - (VROFrameEntry *)frameEntryForId:(NSString *)frameId {
     return [_ringBuffer entryForFrameId:frameId];

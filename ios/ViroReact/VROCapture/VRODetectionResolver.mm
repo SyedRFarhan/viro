@@ -136,6 +136,23 @@ static inline float VROMonoExpectedSpreadM(float rangeM) {
 /// refused. 2x the model's own expected spread: the gate catches a plane
 /// extended a room too far, not the model's ordinary error.
 static const float kMonoGateToleranceFactor = 2.0f;
+/// When nobody measured the model's size, it reads a room too LARGE (on 23
+/// iPhone frames the true size was 0.3 to 1.1 of it). So its depth may refuse
+/// what lies behind it, as before, but not a surface that is nearer.
+static const float kMonoUnknownScaleMin = 0.3f;
+
+/// Does a guessed surface agree with the depth model? `rawZ` is the model's
+/// own depth, with ARKit's scale in it when `measured`. `callerScale` is the
+/// scale that the app knows for this room, 0 when it knows none.
+static BOOL VROMonoAgrees(float hitZ, float rawZ, BOOL measured, float callerScale) {
+    if (rawZ <= 0.0f) return YES;
+    if (measured || callerScale > 0.0f) {
+        const float z = measured ? rawZ : rawZ * callerScale;
+        return fabsf(hitZ - z) <= kMonoGateToleranceFactor * VROMonoExpectedSpreadM(z);
+    }
+    return hitZ >= rawZ * kMonoUnknownScaleMin
+        && hitZ <= rawZ + kMonoGateToleranceFactor * VROMonoExpectedSpreadM(rawZ);
+}
 
 + (NSArray<VRODetectionResult *> *)resolvePoints:(NSArray<NSDictionary *> *)points
                                       frameEntry:(VROFrameEntry *)entry
@@ -154,6 +171,10 @@ static const float kMonoGateToleranceFactor = 2.0f;
         // Lets the mono path run on a crop around the thing (REP-954).
         NSArray *box = [point[@"box"] isKindOfClass:[NSArray class]] && [point[@"box"] count] == 4
             ? point[@"box"] : nil;
+        // The scale that the caller knows for the model in this room. It is
+        // only for the check of the guessed rungs; no answer is scaled by it.
+        const float callerScale = [point[@"monoScale"] isKindOfClass:[NSNumber class]]
+            ? [point[@"monoScale"] floatValue] : 0.0f;
 
         VRODetectionResult *result = [[VRODetectionResult alloc] init];
         result.inputX = inputU;
@@ -242,15 +263,12 @@ static const float kMonoGateToleranceFactor = 2.0f;
                                        outScale:&monoScale];
                 result.monoScale = monoScale;
             }
-            const float monoTol = monoZ > 0.0f
-                ? kMonoGateToleranceFactor * VROMonoExpectedSpreadM(monoZ) : 0.0f;
             // A guessed rung's hit is accepted only when mono, if present,
             // agrees with it. Where they agree the raycast wins: it is the
             // more precise of the two on a real surface.
             BOOL (^acceptGuess)(simd_float3) = ^BOOL(simd_float3 hit) {
-                if (monoZ <= 0.0f) return YES;
-                float hitZ = VROCameraDepthOf(entry, hit);
-                return fabsf(hitZ - monoZ) <= monoTol;
+                return VROMonoAgrees(VROCameraDepthOf(entry, hit), monoZ,
+                                     monoScale > 0.0f || !scaleEnabled, callerScale);
             };
 
             // 2b. Existing plane extended to infinity (beyond detected bounds)
@@ -359,7 +377,9 @@ static const float kMonoGateToleranceFactor = 2.0f;
                                               entry:entry
                                           arSession:session
                                   monoDepthProvider:monoDepth
-                                       scaleEnabled:scaleEnabled];
+                                       scaleEnabled:scaleEnabled
+                                        callerScale:[points[i][@"monoScale"] isKindOfClass:[NSNumber class]]
+                                            ? [points[i][@"monoScale"] floatValue] : 0.0f];
     }
 
     return results;
@@ -370,7 +390,8 @@ static const float kMonoGateToleranceFactor = 2.0f;
                                         entry:(VROFrameEntry *)entry
                                     arSession:(ARSession *)session
                             monoDepthProvider:(nullable VROMonoDepthProvider)monoDepth
-                                 scaleEnabled:(BOOL)scaleEnabled {
+                                 scaleEnabled:(BOOL)scaleEnabled
+                                  callerScale:(float)callerScale {
     if (result.ok && [result.method isEqualToString:@"lidar"]) {
         return @[VROSourceAnswer(@"lidar", result.worldPos, nil)];
     }
@@ -379,6 +400,7 @@ static const float kMonoGateToleranceFactor = 2.0f;
     // The whole frame, not a crop: one map for a group of points. The map is
     // cached on the entry, so a group costs one inference.
     float monoZ = 0.0f;
+    float monoScale = 0.0f;
     if (monoDepth) {
         monoZ = [self monoDepthForEntry:entry
                                provider:monoDepth
@@ -386,9 +408,9 @@ static const float kMonoGateToleranceFactor = 2.0f;
                                     box:nil
                             cropEnabled:NO
                            scaleEnabled:scaleEnabled
-                               outScale:nil];
+                               outScale:&monoScale];
     }
-    const float monoTol = kMonoGateToleranceFactor * VROMonoExpectedSpreadM(monoZ);
+    const BOOL measured = monoScale > 0.0f || !scaleEnabled;
 
     void (^addHits)(ARRaycastTarget, NSString *, BOOL) = ^(ARRaycastTarget target, NSString *method, BOOL gate) {
         ARRaycastQuery *query = [[ARRaycastQuery alloc] initWithOrigin:result.rayOrigin
@@ -400,7 +422,7 @@ static const float kMonoGateToleranceFactor = 2.0f;
         for (ARRaycastResult *hit in [session raycast:query]) {
             const simd_float4 p = hit.worldTransform.columns[3];
             const simd_float3 pos = simd_make_float3(p.x, p.y, p.z);
-            if (gate && monoZ > 0.0f && fabsf(VROCameraDepthOf(entry, pos) - monoZ) > monoTol) continue;
+            if (gate && !VROMonoAgrees(VROCameraDepthOf(entry, pos), monoZ, measured, callerScale)) continue;
             [sources addObject:VROSourceAnswer(method, pos, VROSurfaceOfHit(hit))];
         }
     };
